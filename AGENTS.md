@@ -273,3 +273,96 @@ sees describes the capability, not the mechanism behind it.
 - [docs/reference](docs/reference) — API reference
 - [docs/operate](docs/operate) — install, storage, and operational guides
 - [e2e/README.md](e2e/README.md) — running the end-to-end suite
+
+---
+
+# doublewordai/snapshot fork layout
+
+Integration fork of ai-dynamo/snapshot. The fleet's Snapshot operator and
+node agent images are built from a commit of this repo's `main`.
+
+## Maintaining the fork
+
+`upstream-base` identifies the upstream revision the fork is based on. The
+commits in `git log --reverse upstream-base..main` are the downstream patch
+series. Before updating the base, save the old tip, check which patches
+upstream already supplies, and rebase the remaining patches in dependency
+order. Keep the downstream history linear. Compare the resulting patches
+and final tree with the saved tip, then validate the affected components.
+Prepare changes locally. Publication and image builds are separate human
+operations.
+
+The old `vendor/cuinterpose` patch is no longer carried: upstream includes
+its protocol, preload frontend, VMM/IPC tracking, multicast, coordinator,
+launcher and opt-in agent/operator integration, plus newer peer-allocation
+fixes. Use upstream's implementation rather than replaying the old stack.
+cuInterpose remains opt-in via `nvidia.com/snapshot-multi-gpu: "enabled"` on
+capture Pod templates. Single-node multi-GPU qualification is still required
+for each target model, engine, GPU topology and driver; an upstream merge or
+CPU test pass does not establish GLM-5.3 or Kimi-K3 restore support. Multi-node
+workloads remain outside Snapshot's current supported scope.
+
+Dynamo's Snapshot API replacement and Snapshot image source pin must move
+together with this fork. PageBroker remains mandatory. This upstream base
+adds S3 storage, application lifecycle hooks, checkpoint readiness probes,
+dump retries and parallel rank restore, and the chart can get S3 credentials
+from a credential endpoint with a projected service-account token. It also
+renames user-facing capture fields to checkpoint fields. Downstream
+integrations must preserve the
+selected store and published artifact identities and use the matching API.
+Qualify the matching backend before deployment. Keep `operator.bindNewContents`
+disabled for the Liqo metadata plane, which still uses provider-local legacy
+content and cleanup.
+
+The agent and PageBroker share the updated GPU staging protocol. Use
+`pageBroker.stagingBytesPerGPU` for pinned memory tuning. The fleet enables
+the upstream node cache on providers. Cache directories hold administrator
+managed checkpoint copies, with the provider's existing store as the
+fallback. See [Node Cache](docs/operate/configure-storage.md#node-cache).
+
+The PID-1 restore proxy requires NRI v0.10 or newer (containerd 2.2 or newer).
+On older runtimes or nodes without NRI, the agent now restores without the
+proxy. Destination containers must run an inert command and probe the actual
+workload. Without the proxy, the container does not follow workload exit and
+the workload does not receive the container's termination signals. See
+`docs/reference/restore-pod-contract.md#nodes-without-the-restore-proxy` and
+qualify lifecycle and drain behavior before choosing that fallback.
+
+`upstream-pr/runtime-storage-path` remains dropped: upstream provides
+`runtime.storageDir`; migrate old `runtime.storagePath` values.
+
+
+## Release and upgrade requirements
+
+Pushing this fork updates source and runs CI. It does not publish Doubleword
+images: `.github/workflows/push-artifacts.yaml` is gated to
+`ai-dynamo/snapshot`, whose registry and cache it writes. All jobs that publish
+images, charts or caches depend on that gate.
+
+Doubleword's publisher is `doublewordai/dynamo-images`, workflow
+`.github/workflows/build-images.yml`. After the Snapshot source is published,
+update that repository's immutable Snapshot source pin and the Dynamo
+Snapshot API dependency together. The builder includes
+Snapshot operator, agent and PageBroker targets, and
+`scripts/point-snapshot-chart.sh` rewrites all three image repositories.
+Agent and PageBroker must come from the same Snapshot revision and use the
+matching image tag expected by the chart. A green source CI run does not
+establish a complete Doubleword release.
+
+For workloads migrating from the old vendor cuInterpose stack:
+
+- Replace `nvidia.com/cuinterpose-enabled: "true"` on capture Pod templates
+  with `nvidia.com/snapshot-multi-gpu: "enabled"`. The intermediate
+  `nvidia.com/cuda-shared-memory-support` key is also no longer read; the new
+  key accepts `enabled` or `disabled`, not booleans.
+- Create fresh captures with the new agent/operator bundle. Old cuInterpose
+  manifests use `frontendSHA256` and `coreSHA256`; this base requires the
+  `libraries` map and an explicit `pids` list, so it rejects those old captures.
+  Do not rewrite existing manifests to bypass validation. New captures have
+  new snapshot/content identities and must replace the selected restore source.
+- Keep old artifacts and their matching software until rollback and active
+  consumers have been checked. Test a restore from the new capture before
+  switching production workloads to it.
+- Install the compatible agent, PageBroker, operator and CRDs together. Verify
+  NRI v0.10+ for the PID-1 proxy, or explicitly qualify the documented
+  proxy-free lifecycle with an inert destination command and workload probe.
