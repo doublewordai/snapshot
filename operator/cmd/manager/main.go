@@ -25,6 +25,7 @@ import (
 	"github.com/ai-dynamo/snapshot/api/v1alpha1"
 	"github.com/ai-dynamo/snapshot/operator/internal/controller"
 	storemetrics "github.com/ai-dynamo/snapshot/operator/internal/metrics"
+	"github.com/ai-dynamo/snapshot/operator/internal/provenance"
 	"github.com/ai-dynamo/snapshot/operator/internal/storageprobe"
 )
 
@@ -37,6 +38,7 @@ func main() {
 	storageConfigPath := flag.String("snapshot-storage-config", "", "Path to resolved storage configuration shared with PageBroker")
 	s3AccessSettingsPath := flag.String("snapshot-s3-access-settings", "",
 		"Path to the access settings of the configured S3 store (credentials Secret, addressing, HTTP permission, CA bundle ConfigMap)")
+	originNamespace := flag.String("provenance-origin-namespace", "", "Consumer namespace whose offloaded Pods receive Snapshot UID stamps (disabled when empty)")
 	artifactCleanupConfig := bindArtifactCleanupFlags(flag.CommandLine)
 	cuInterposeConfig := bindCuInterposeFlags(flag.CommandLine)
 	coordinatorTLS := bindCoordinatorTLSFlags(flag.CommandLine)
@@ -172,6 +174,11 @@ func main() {
 			ctrl.Log.Error(err, "unable to write PageBroker S3 configuration")
 			os.Exit(1)
 		}
+	}
+
+	if err := setupOriginStamping(mgr, *originNamespace, strings.Split(artifactCleanupConfig.RemoteAgentNodes, ",")); err != nil {
+		ctrl.Log.Error(err, "unable to set up Snapshot origin UID stamping")
+		os.Exit(1)
 	}
 
 	podSnapshotReconciler := &controller.PodSnapshotReconciler{
@@ -314,4 +321,16 @@ func setupPodGroupControllers(mgr ctrl.Manager, podGroups *podGroupConfig, agent
 		return fmt.Errorf("set up PodGroupRestore controller: %w", err)
 	}
 	return nil
+}
+
+// setupOriginStamping stamps the Snapshot origin UID on the Pods that the
+// consumer namespace offloads to the virtual nodes. An empty namespace leaves
+// stamping off.
+func setupOriginStamping(mgr ctrl.Manager, namespace string, virtualNodes []string) error {
+	if namespace == "" {
+		return nil
+	}
+	stamper := &provenance.StampReconciler{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(),
+		Namespace: namespace, VirtualNodes: virtualNodes}
+	return stamper.SetupWithManager(mgr)
 }
