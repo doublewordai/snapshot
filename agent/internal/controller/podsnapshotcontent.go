@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -116,11 +117,11 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	logger := logr.FromContextOrDiscard(ctx).WithValues("content", name)
 	ctx = logr.NewContext(ctx, logger)
 
-	content, err := w.cachedContent(name)
+	content, err := w.captureContent(ctx, name)
 	if err != nil {
 		return err
 	}
-	if w.memberCapture.hasWork(name, content) {
+	if w.remote == nil && w.memberCapture.hasWork(name, content) {
 		if err := w.memberCapture.reconcileRetiredCapture(ctx, name, content); err != nil {
 			return err
 		}
@@ -129,7 +130,32 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 		}
 	}
 
-	if content == nil || content.Spec.Source.NodeName != w.config.NodeName || isContentTerminal(content) {
+	if content == nil || content.IsImported() || (w.remote != nil && (content.Spec.PodGroup != nil || content.Spec.PodSnapshotRef == nil)) {
+		w.startedCaptures.Delete(name)
+		w.checkpointGates.Delete(name)
+		return nil
+	}
+
+	if content.Spec.Source.NodeName != w.metadataNodeName() {
+		w.checkpointGates.Delete(name)
+		return nil
+	}
+	if w.remote != nil && content.Spec.PodSnapshotRef.Namespace != w.remote.config.Namespace {
+		return nil
+	}
+	if w.remote != nil && content.Annotations[snapshotv1alpha1.RemoteArtifactCleanupAnnotation] != snapshotv1alpha1.RemoteArtifactCleanupAgent {
+		return fmt.Errorf("metadata operator has not delegated artifact cleanup to this remote agent")
+	}
+	if w.remote != nil {
+		if err := validateRemoteContentStorage(content); err != nil {
+			return err
+		}
+	}
+	if w.remote != nil && !content.DeletionTimestamp.IsZero() {
+		w.checkpointGates.Delete(name)
+		return w.cleanupRemoteContent(ctx, content)
+	}
+	if isContentTerminal(content) {
 		w.checkpointGates.Delete(name)
 		w.startedCaptures.Delete(name)
 		return nil
@@ -168,7 +194,9 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 
 	if reason, msg := classifySourcePodIdentity(content, pod); reason != "" {
 		err := w.captureStatus.setSnapshotContentFailed(ctx, content, reason, errors.New(msg))
-		w.removeCaptureEligibleLabel(ctx, pod)
+		if w.remote == nil {
+			w.removeCaptureEligibleLabel(ctx, pod)
+		}
 		return err
 	}
 
@@ -178,6 +206,10 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	// atomic rename.
 	if recovered, err := w.captureStatus.recoverCommittedArtifact(ctx, content, contentUID, containerName, artifactPath); recovered || err != nil {
 		return err
+	}
+	if w.remote != nil && content.Annotations[remoteCaptureStarted] != "" {
+		return w.captureStatus.setSnapshotContentFailed(ctx, content, "CaptureOutcomeUnknown",
+			fmt.Errorf("previous remote capture attempt has no committed artifact; create a new source instead of replaying the dump"))
 	}
 
 	// Several work orders can name one pod, and everything below draws conclusions from live pod
@@ -191,6 +223,16 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	if chosen != content.Name {
 		logger.V(1).Info("Another work order owns this source pod", "pod", pod.Name, "owner", chosen)
 		return nil
+	}
+	if w.remote != nil {
+		origin, local, err := w.remote.resolve(ctx, pod.Name, nil)
+		if err != nil {
+			return fmt.Errorf("resolve reflected source pod: %w", err)
+		}
+		if origin.UID != content.Spec.Source.PodRef.UID || origin.UID != pod.UID {
+			return w.captureStatus.setSnapshotContentFailed(ctx, content, "StalePodReference", fmt.Errorf("source pod incarnation changed during reflection resolution"))
+		}
+		pod = local
 	}
 	// The choice above can change while a dump runs, and two dumps of one container fail both.
 	claim := captureContainerKey(pod.UID, containerName)
@@ -262,7 +304,35 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	if err != nil {
 		return w.captureStatus.setSnapshotContentFailed(ctx, content, "ContainerNotResolved", err)
 	}
-	return w.runCheckpoint(ctx, content, pod, containerName, container.id, container.pid, cuInterposeRequested, contentUID, artifactPath)
+	containerID, containerPID := container.id, container.pid
+	if w.remote != nil {
+		_, current, err := w.remote.resolve(ctx, pod.Name, pod)
+		if err != nil {
+			return fmt.Errorf("revalidate reflected source pod: %w", err)
+		}
+		if reportedContainerID(current, containerName) != container.runtimeID {
+			return fmt.Errorf("source container changed before capture")
+		}
+		if err := w.validateRuntimePodUID(ctx, containerID, pod); err != nil {
+			return err
+		}
+		if err := w.reserveRemoteCapture(ctx, content, pod, containerID); err != nil {
+			return err
+		}
+		// The API claim may have waited while the Pod was replaced. Recheck
+		// both incarnations after it, still before any destructive runtime work.
+		_, current, err = w.remote.resolve(ctx, pod.Name, pod)
+		if err != nil {
+			return err
+		}
+		if reportedContainerID(current, containerName) != container.runtimeID {
+			return fmt.Errorf("source container changed during capture reservation")
+		}
+		if err := w.validateRuntimePodUID(ctx, containerID, pod); err != nil {
+			return err
+		}
+	}
+	return w.runCheckpoint(ctx, content, pod, containerName, containerID, containerPID, cuInterposeRequested, contentUID, artifactPath)
 }
 
 // snapshotBoundToContent reports whether the PodSnapshot of the content names
@@ -845,6 +915,7 @@ func podLabelPatchBase(pod *corev1.Pod) *corev1.Pod {
 	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Namespace: pod.Namespace,
 		Name:      pod.Name,
+		UID:       pod.UID,
 		Labels:    maps.Clone(pod.Labels),
 	}}
 }
@@ -861,7 +932,7 @@ func (w *NodeController) labelCaptureEligible(ctx context.Context, pod *corev1.P
 		updated.Labels = map[string]string{}
 	}
 	updated.Labels[snapshotv1alpha1.CaptureEligibleLabel] = "true"
-	return w.client.Patch(ctx, updated, client.MergeFrom(base))
+	return w.patchPodLabels(ctx, updated, base)
 }
 
 // removeCaptureEligibleLabel drops CaptureEligibleLabel so the source-pod informer stops driving the
@@ -873,9 +944,34 @@ func (w *NodeController) removeCaptureEligibleLabel(ctx context.Context, pod *co
 	base := podLabelPatchBase(pod)
 	updated := base.DeepCopy()
 	delete(updated.Labels, snapshotv1alpha1.CaptureEligibleLabel)
-	if err := w.client.Patch(ctx, updated, client.MergeFrom(base)); err != nil {
+	if err := w.patchPodLabels(ctx, updated, base); err != nil {
 		logr.FromContextOrDiscard(ctx).Error(err, "Failed to remove capture-eligible label", "pod", pod.Name)
 	}
+}
+
+func (w *NodeController) patchPodLabels(ctx context.Context, updated, base *corev1.Pod) error {
+	patch := client.MergeFrom(base)
+	if w.remote == nil {
+		return w.podClient().Patch(ctx, updated, patch)
+	}
+	data, err := patch.Data(updated)
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	if err := json.Unmarshal(data, &body); err != nil {
+		return err
+	}
+	metadata, ok := body["metadata"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("pod label patch has no metadata")
+	}
+	metadata["uid"] = string(updated.UID)
+	data, err = json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return w.podClient().Patch(ctx, updated, client.RawPatch(ktypes.MergePatchType, data))
 }
 
 // killCheckpointProcess SIGKILLs the CUDA-locked process so it does not hang after a failed dump.

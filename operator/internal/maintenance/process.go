@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ai-dynamo/snapshot/api/storage/coordination"
@@ -58,6 +60,12 @@ func (q *Queue) processDeleteContent(ctx context.Context, key WorkItemKey) error
 	// nothing is read from the store or written to it.
 	if content.IsImported() {
 		return q.removeFinalizer(ctx, content)
+	}
+	if content.Annotations[snapshotv1alpha1.RemoteArtifactCleanupAnnotation] == snapshotv1alpha1.RemoteArtifactCleanupAgent ||
+		(slices.Contains(strings.Split(q.config.RemoteAgentNodes, ","), content.Spec.Source.NodeName) && content.Spec.Source.NodeName != "") {
+		// This process cannot observe a remote node's filesystem. In particular,
+		// an absent local directory must not acknowledge remote artifact deletion.
+		return nil
 	}
 
 	backend, err := q.backendForContent(ctx, content)

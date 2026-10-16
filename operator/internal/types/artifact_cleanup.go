@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -25,6 +27,8 @@ const (
 type ArtifactCleanupConfig struct {
 	// StoreID identifies the configured backend; empty permits legacy content only.
 	StoreID string
+	// RemoteAgentNodes lists virtual nodes whose agents clean up their own artifacts.
+	RemoteAgentNodes string
 	// ClusterID is the UID of the kube-system namespace. Empty disables the
 	// `.origin` and `.retained` records.
 	ClusterID    string
@@ -38,6 +42,13 @@ type ArtifactCleanupConfig struct {
 }
 
 func (c ArtifactCleanupConfig) Validate() error {
+	if c.RemoteAgentNodes != "" {
+		for _, node := range strings.Split(c.RemoteAgentNodes, ",") {
+			if errs := validation.IsDNS1123Subdomain(node); len(errs) != 0 {
+				return fmt.Errorf("remote agent node %q: %s", node, strings.Join(errs, "; "))
+			}
+		}
+	}
 	if c.ScanInterval <= 0 {
 		return fmt.Errorf("artifact scan interval must be positive")
 	}
