@@ -24,6 +24,7 @@ import (
 	"github.com/ai-dynamo/snapshot/api/v1alpha1"
 	"github.com/ai-dynamo/snapshot/operator/internal/controller"
 	"github.com/ai-dynamo/snapshot/operator/internal/maintenance"
+	"github.com/ai-dynamo/snapshot/operator/internal/provenance"
 	operatortypes "github.com/ai-dynamo/snapshot/operator/internal/types"
 )
 
@@ -34,6 +35,7 @@ func main() {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 
 	storageConfigPath := flag.String("snapshot-storage-config", "", "Path to resolved storage configuration shared with PageBroker")
+	originNamespace := flag.String("provenance-origin-namespace", "", "Consumer namespace whose offloaded Pods receive Snapshot UID stamps (disabled when empty)")
 	artifactCleanupConfig := bindArtifactCleanupFlags(flag.CommandLine)
 	artifactCleanupS3CredentialsPath, artifactCleanupS3CABundlePath := bindArtifactCleanupS3Flags(flag.CommandLine)
 	cuInterposeConfig := bindCuInterposeFlags(flag.CommandLine)
@@ -161,6 +163,11 @@ func main() {
 		}
 	}
 
+	if err := setupOriginStamping(mgr, *originNamespace, strings.Split(artifactCleanupConfig.RemoteAgentNodes, ",")); err != nil {
+		ctrl.Log.Error(err, "unable to set up Snapshot origin UID stamping")
+		os.Exit(1)
+	}
+
 	podSnapshotReconciler := &controller.PodSnapshotReconciler{
 		RemoteAgentNodes:      strings.Split(artifactCleanupConfig.RemoteAgentNodes, ","),
 		Client:                mgr.GetClient(),
@@ -227,4 +234,16 @@ func main() {
 		ctrl.Log.Error(err, "unable to start manager")
 		os.Exit(1)
 	}
+}
+
+// setupOriginStamping stamps the Snapshot origin UID on the Pods that the
+// consumer namespace offloads to the virtual nodes. An empty namespace leaves
+// stamping off.
+func setupOriginStamping(mgr ctrl.Manager, namespace string, virtualNodes []string) error {
+	if namespace == "" {
+		return nil
+	}
+	stamper := &provenance.StampReconciler{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(),
+		Namespace: namespace, VirtualNodes: virtualNodes}
+	return stamper.SetupWithManager(mgr)
 }
