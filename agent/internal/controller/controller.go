@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -133,6 +134,12 @@ type NodeController struct {
 	// restore destination container the NRI plugin saw start, so a restore
 	// begins before kubelet publishes the container in the Pod status.
 	startedRestoreContainers sync.Map
+	// captureAttemptID names this agent process in remote capture reservations,
+	// and executedCaptures holds the content UIDs it has handed to the
+	// checkpoint. A reservation this process wrote and never executed proves no
+	// dump started, so a retry may resume it; any other reservation may not.
+	captureAttemptID string
+	executedCaptures sync.Map
 
 	// finishedRestoreDestinations holds, per restoreContainerKey, the result of
 	// a destination whose restore ended in an earlier pass, so a pass that
@@ -363,7 +370,11 @@ func NewNodeController(
 		if err != nil {
 			return nil, fmt.Errorf("create metadata client: %w", err)
 		}
-		w.dynClient, err = dynamic.NewForConfig(remoteConfig)
+		// The informer's watches are long-lived; the client-wide timeout bounds
+		// one-shot reads and would end every watch after 30 seconds.
+		watchConfig := rest.CopyConfig(remoteConfig)
+		watchConfig.Timeout = 0
+		w.dynClient, err = dynamic.NewForConfig(watchConfig)
 		if err != nil {
 			return nil, fmt.Errorf("create metadata informer client: %w", err)
 		}
@@ -385,14 +396,15 @@ func newDefaultController(
 ) *NodeController {
 	captureLimiter := workqueue.DefaultTypedControllerRateLimiter[string]()
 	w := &NodeController{
-		config:      cfg,
-		clientset:   clientset,
-		client:      typedClient,
-		localClient: typedClient,
-		dynClient:   dynClient,
-		runtime:     rt,
-		injector:    injector,
-		log:         log,
+		config:           cfg,
+		clientset:        clientset,
+		client:           typedClient,
+		localClient:      typedClient,
+		dynClient:        dynClient,
+		runtime:          rt,
+		injector:         injector,
+		log:              log,
+		captureAttemptID: uuid.NewString(),
 		restoreQueue: workqueue.NewTypedRateLimitingQueueWithConfig(
 			workqueue.NewTypedWithMaxWaitRateLimiter(workqueue.DefaultTypedControllerRateLimiter[client.ObjectKey](), 5*time.Second),
 			workqueue.TypedRateLimitingQueueConfig[client.ObjectKey]{Name: "restore-pods"},
@@ -1570,6 +1582,11 @@ func (w *NodeController) runRestore(ctx context.Context, pod *corev1.Pod, plan *
 			return newRestorePendingError("RemoteArtifactPending", err.Error())
 		}
 		if err := w.validateRuntimePodUID(ctx, containerID, pod); err != nil {
+			// A runtime outage is not a verdict on the Pod; retry it. A runtime
+			// that names another Pod is, and stays terminal.
+			if errors.Is(err, errRuntimeIdentityUnavailable) {
+				return newRestorePendingError("RuntimeIdentityPending", err.Error())
+			}
 			return err
 		}
 	}
