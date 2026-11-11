@@ -36,6 +36,7 @@ func main() {
 
 	storageConfigPath := flag.String("snapshot-storage-config", "", "Path to resolved storage configuration shared with PageBroker")
 	originNamespace := flag.String("provenance-origin-namespace", "", "Consumer namespace whose offloaded Pods receive Snapshot UID stamps (disabled when empty)")
+	originBindings := flag.String("provenance-bindings", "", "JSON object mapping consumer namespaces to their allowed virtual nodes; mutually exclusive with provenance-origin-namespace")
 	artifactCleanupConfig := bindArtifactCleanupFlags(flag.CommandLine)
 	artifactCleanupS3CredentialsPath, artifactCleanupS3CABundlePath := bindArtifactCleanupS3Flags(flag.CommandLine)
 	cuInterposeConfig := bindCuInterposeFlags(flag.CommandLine)
@@ -163,7 +164,7 @@ func main() {
 		}
 	}
 
-	if err := setupOriginStamping(mgr, *originNamespace, strings.Split(artifactCleanupConfig.RemoteAgentNodes, ",")); err != nil {
+	if err := setupOriginStamping(mgr, *originNamespace, *originBindings, strings.Split(artifactCleanupConfig.RemoteAgentNodes, ",")); err != nil {
 		ctrl.Log.Error(err, "unable to set up Snapshot origin UID stamping")
 		os.Exit(1)
 	}
@@ -236,14 +237,17 @@ func main() {
 	}
 }
 
-// setupOriginStamping stamps the Snapshot origin UID on the Pods that the
-// consumer namespace offloads to the virtual nodes. An empty namespace leaves
-// stamping off.
-func setupOriginStamping(mgr ctrl.Manager, namespace string, virtualNodes []string) error {
-	if namespace == "" {
+// setupOriginStamping stamps the Snapshot origin UID on the Pods that each
+// bound consumer namespace offloads to its virtual nodes. With neither a
+// namespace nor bindings, stamping stays off.
+func setupOriginStamping(mgr ctrl.Manager, namespace, bindingsJSON string, virtualNodes []string) error {
+	if namespace == "" && bindingsJSON == "" {
 		return nil
 	}
-	stamper := &provenance.StampReconciler{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(),
-		Namespace: namespace, VirtualNodes: virtualNodes}
+	bindings, err := provenance.ParseBindings(namespace, bindingsJSON, virtualNodes)
+	if err != nil {
+		return fmt.Errorf("invalid provenance namespace/node bindings: %w", err)
+	}
+	stamper := &provenance.StampReconciler{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(), Bindings: bindings}
 	return stamper.SetupWithManager(mgr)
 }
