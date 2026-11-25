@@ -121,6 +121,8 @@ data:
         {{- end }}
       {{- end }}
 
+    kubeletRootDir: {{ include "snapshot.kubeletRootDir" . | quote }}
+
     overlay:
       exclusions: {{ toYaml .Values.config.overlay.exclusions | nindent 8 }}
 

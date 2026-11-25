@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,6 +27,10 @@ const ListedClaimsDirectory = ".claims"
 // privileged mount helper enforces the same path.
 const NodeCacheBasePath = "/node-cache"
 
+// DefaultKubeletRootDir is kubelet's root directory (its --root-dir) unless the
+// distribution moves it, as MicroK8s does.
+const DefaultKubeletRootDir = "/var/lib/kubelet"
+
 // AgentConfig holds static checkpoint settings plus runtime fields populated at startup.
 type AgentConfig struct {
 	NodeName               string                  `yaml:"-"`
@@ -39,6 +44,9 @@ type AgentConfig struct {
 	Restore                RestoreSpec             `yaml:"restore"`
 	CRIU                   CRIUSettings            `yaml:"criu"`
 	RemoteControlPlane     *RemoteControlPlaneSpec `yaml:"remoteControlPlane,omitempty"`
+	// KubeletRootDir is the node's kubelet root directory, where kubelet keeps
+	// each Pod's volumes. Empty means DefaultKubeletRootDir.
+	KubeletRootDir string `yaml:"kubeletRootDir"`
 }
 
 func (c *AgentConfig) LoadEnvOverrides() {
@@ -67,6 +75,12 @@ func (c *AgentConfig) Validate() error {
 	c.Storage.BasePath = basePath
 	if err := c.Storage.validateClaimNames(); err != nil {
 		return err
+	}
+	if c.KubeletRootDir == "" {
+		c.KubeletRootDir = DefaultKubeletRootDir
+	}
+	if !filepath.IsAbs(c.KubeletRootDir) || filepath.Clean(c.KubeletRootDir) != c.KubeletRootDir {
+		return &ConfigError{Field: "kubeletRootDir", Message: fmt.Sprintf("kubeletRootDir must be a clean absolute path, got %q", c.KubeletRootDir)}
 	}
 	if strings.TrimSpace(c.PageBroker.ControlSocketPath) == "" {
 		return &ConfigError{Field: "pageBroker.controlSocketPath", Message: "pageBroker.controlSocketPath is required"}

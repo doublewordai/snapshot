@@ -429,7 +429,7 @@ func newDefaultController(
 		nowFn:                   time.Now,
 		postRestoreWaitFn:       waitOrDone,
 		groupStatus:             targetstatus.NewWriter(clientset),
-		podVolumes:              snapshotruntime.PodControlVolumes{PodsDir: snapshotruntime.KubeletPodsDir},
+		podVolumes:              snapshotruntime.PodControlVolumes{PodsDir: snapshotruntime.KubeletPodsDir(cfg.KubeletRootDir)},
 	}
 	w.artifacts = restoreArtifacts{config: cfg, log: log, storage: &w.storage}
 	w.compatibility = restoreCompatibility{config: cfg, clientset: clientset, log: log, compare: compat.Compare, manifests: &w.manifests}
