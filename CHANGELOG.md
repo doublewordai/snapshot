@@ -151,6 +151,10 @@ commit-level history for each release is on its
   seccomp settings unchanged. The default, `true`, is unchanged (#1002). See
   [`snapshotctl` CLI](docs/reference/cli.md#checkpoint).
 
+- CRIU compression in the agent image: the bundled CRIU is built with LZ4, so
+  it can compress memory pages. The build fails if a CRIU that supports
+  compression is built without it.
+
 ### Changed
 
 - A restore Pod whose restore is spent is deleted. When a destination container
