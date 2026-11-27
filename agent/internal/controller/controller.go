@@ -122,6 +122,9 @@ type NodeController struct {
 	// handledRestores holds, per Pod UID, the record of a restore that ended.
 	// See keepRestoreRecord.
 	handledRestores sync.Map
+	// reportedReadyRestores holds the UIDs of restored Pods whose time to
+	// Ready noteRestoredPodReady has logged.
+	reportedReadyRestores sync.Map
 
 	// restoreCompletions holds a restoreCompletion per UID until its status lands.
 	restoreCompletions sync.Map
@@ -507,6 +510,7 @@ func (w *NodeController) Run(ctx context.Context) error {
 		AddFunc: w.enqueueRestorePod,
 		UpdateFunc: func(_, newObj interface{}) {
 			w.enqueueRestorePod(newObj)
+			w.noteRestoredPodReady(newObj)
 		},
 		DeleteFunc: w.forgetRestorePod,
 	}); err != nil {
@@ -656,6 +660,7 @@ func (w *NodeController) forgetRestorePod(obj interface{}) {
 		return
 	}
 	w.handledRestores.Delete(string(pod.UID))
+	w.reportedReadyRestores.Delete(string(pod.UID))
 	w.restoreCompletions.Delete(pod.UID)
 	if w.groupRestore != nil {
 		w.groupRestore.forgetGroupTarget(pod.UID)
@@ -785,6 +790,7 @@ func (w *NodeController) processRestoreQueueItem(ctx context.Context, key client
 	}
 	// A queued name can now refer to a Pod that has no restore work.
 	if !w.restorePodRelevant(pod) {
+	w.reportedReadyRestores.Delete(string(pod.UID))
 		w.restoreCompletions.Delete(pod.UID)
 		return
 	}
@@ -799,6 +805,7 @@ func (w *NodeController) processRestoreQueueItem(ctx context.Context, key client
 			requeue = w.retryRestoreCompletion(ctx, pod, completion) != nil
 			return
 		}
+	w.reportedReadyRestores.Delete(string(pod.UID))
 		w.restoreCompletions.Delete(pod.UID)
 	}
 	if group {
