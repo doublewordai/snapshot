@@ -8,12 +8,12 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	criurpc "github.com/checkpoint-restore/go-criu/v8/rpc"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 )
 
@@ -47,15 +47,15 @@ func stubCRIURestore(t *testing.T, selinux *fakeSELinux, runCRIU func(preRestore
 	t.Cleanup(func() { exposeLSMForRestoreFunc, executeCRIURestoreFunc = originalExpose, originalRestore })
 	exposeLSMForRestoreFunc = selinux.expose
 	executeCRIURestoreFunc = func(_ *criurpc.CriuOpts, _ *types.CheckpointManifest, _, _ string,
-		preRestore func() error, _ logr.Logger) (int32, func() error, time.Duration, time.Duration, error) {
+		preRestore func() error, _ logr.Logger) (int32, func() error, criu.RestoreReport, error) {
 		pid, err := runCRIU(preRestore)
-		return pid, func() error { return nil }, 0, 0, err
+		return pid, func() error { return nil }, criu.RestoreReport{}, err
 	}
 }
 
 func runSELinuxRestore(t *testing.T) (int32, error) {
 	t.Helper()
-	pid, _, _, _, err := runCRIURestore(&criurpc.CriuOpts{}, &types.CheckpointManifest{},
+	pid, _, _, err := runCRIURestore(&criurpc.CriuOpts{}, &types.CheckpointManifest{},
 		RestoreOptions{LSMProfile: selinuxLSMProfile}, testr.New(t))
 	return pid, err
 }
