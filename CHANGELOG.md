@@ -441,6 +441,10 @@ adds them here.
   sets that the CPU of the source node offers. CRD change; a content already
   `Ready` before the upgrade is not backfilled.
 
+- CRIU compression in the agent image: the bundled CRIU is built with LZ4, so
+  it can compress memory pages. The build fails if a CRIU that supports
+  compression is built without it.
+
 ### Changed
 
 - **Breaking:** the agent timeout values lost their redundant prefixes.
