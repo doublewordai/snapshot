@@ -86,6 +86,9 @@ const (
 
 	// A resume-capable worker offers a fresh nonce after quiescing. Claim and
 	// release rename the same file so withdrawal cannot race an accepted dump.
+	SourceDeclinedFile = "source-declined"
+	SourceDeadlineFile = "source-deadline"
+	SourceFailedFile   = "source-failed"
 	SourceOfferFile    = "source-offer"
 	SourceClaimFile    = "source-claimed"
 	SourceContinueFile = "source-continue"
@@ -160,7 +163,8 @@ const (
 // action must not name one: writing it would act as Snapshot's own signal.
 func IsReservedControlFile(name string) bool {
 	switch name {
-	case RestoreCompleteFile, RestoreFailedFile, ColdStartFile, RestoreProxyBinaryName, CUDAJobFileName, SourceOfferFile, SourceClaimFile, SourceContinueFile:
+	case RestoreCompleteFile, RestoreFailedFile, ColdStartFile, RestoreProxyBinaryName, CUDAJobFileName,
+		SourceOfferFile, SourceClaimFile, SourceContinueFile, SourceDeadlineFile, SourceFailedFile, SourceDeclinedFile:
 		return true
 	}
 	return false
