@@ -161,6 +161,15 @@ spec:
                           format: int32
                           minimum: 1
                           type: integer
+                        resumeSource:
+                          description: |-
+                            ResumeSource negotiates a checkpoint with the application through the control
+                            emptyDir. The agent keeps this source alive, hands back its GPU and releases
+                            the application before publishing the artifact. Supports driver-backed
+                            single-GPU and CPU workloads. An older agent rejects this probe handler.
+                          enum:
+                          - true
+                          type: boolean
                         successThreshold:
                           default: 1
                           description: SuccessThreshold is how many checks in a row
@@ -176,8 +185,9 @@ spec:
                           type: integer
                       type: object
                       x-kubernetes-validations:
-                      - message: set exactly one of file or httpGet
-                        rule: has(self.file) != has(self.httpGet)
+                      - message: set exactly one of file, httpGet or resumeSource
+                        rule: '(has(self.file) ? 1 : 0) + (has(self.httpGet) ? 1 :
+                          0) + (has(self.resumeSource) ? 1 : 0) == 1'
                     lifecycle:
                       description: |-
                         Lifecycle holds actions Snapshot runs at points in the checkpoint and
