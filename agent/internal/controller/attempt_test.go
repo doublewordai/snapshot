@@ -674,3 +674,28 @@ func TestSettleAttemptOutranksARefinedFailure(t *testing.T) {
 	assert.Equal(t, reasonStagingUnavailable, settled.failure.reason,
 		"the shortage is still named for the operator")
 }
+
+func TestContinuingSourceIsNeverTerminatedOrRetried(t *testing.T) {
+	content := makeWorkOrder("content-a", "node-a", "a")
+	content.Spec.Containers = []snapshotv1alpha1.ContainerSnapshotConfig{{
+		Name: "main",
+		CheckpointReadinessProbe: &snapshotv1alpha1.CheckpointReadinessProbe{
+			CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
+		},
+	}}
+	w := makeNodeController(t, &fakeCheckpointer{}, content)
+	w.config.Checkpoint.DefaultRetryLimit = ptr.To(2)
+	attempts := 0
+	w.checkpointFn = func(_ context.Context, params CheckpointParams) (*pagebroker.PublishedArtifact, error) {
+		attempts++
+		require.True(t, params.ResumeSource)
+		require.Zero(t, params.DumpRetriesRemaining)
+		return nil, executor.SuspendedSourceFailure(pagebroker.NewFailureError(pagebroker.Failure_UNAVAILABLE, "dump failed"), executor.SuspendedSource{})
+	}
+	w.sendSignalFn = func(logr.Logger, int, syscall.Signal, string) error {
+		t.Fatal("continuing source was signalled")
+		return nil
+	}
+	require.NoError(t, w.runCheckpoint(t.Context(), content, makeSourcePod(), "main", "cid", os.Getpid(), false, string(content.UID), t.TempDir()))
+	require.Equal(t, 1, attempts)
+}

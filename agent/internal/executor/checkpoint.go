@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
@@ -129,6 +131,8 @@ func SuspendedSourceOf(err error) (SuspendedSource, bool) {
 
 // CheckpointRequest holds the content-owned inputs for a checkpoint operation.
 type CheckpointRequest struct {
+	ResumeSource  bool
+	SourcePodUID  string
 	ContainerID   string
 	ContainerName string
 	ContentUID    string
@@ -219,7 +223,11 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	if err != nil {
 		return nil, failStep(StepInspectSource, err)
 	}
-	usePageBrokerGPU := cfg.CustomStorageAvailable && len(state.CUDAHostPIDs) > 0
+	if req.ResumeSource && (req.CuInterposeRequested || len(state.GPUs.Devices) > 1 ||
+		(len(state.CUDAHostPIDs) > 0 && len(state.GPUs.Devices) != 1)) {
+		return nil, errors.New("source continuation requires a CPU or a single driver-backed GPU without cuInterpose")
+	}
+	usePageBrokerGPU := !req.ResumeSource && cfg.CustomStorageAvailable && len(state.CUDAHostPIDs) > 0
 	transactionID := uuid.NewString()
 	broker := pagebroker.Client{ControlSocketPath: cfg.PageBroker.ControlSocketPath}
 	committed := false
@@ -283,7 +291,56 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		return nil, failStep(StepConfigureCheckpoint, err)
 	}
 
+	// Claim only after all non-destructive setup has succeeded. Both endpoints
+	// operate on the same emptyDir entry; a worker which withdrew can never be dumped.
+	var sourceDir *os.File
+	if req.ResumeSource {
+		if data.CuInterpose.UsesCoordinator() {
+			return nil, errors.New("cannot resume a source with shared CUDA mappings")
+		}
+		sourceDir, err = snapshotruntime.OpenPodControlDir(cfg.KubeletRootDir, req.SourcePodUID, req.ContainerName)
+		if err != nil {
+			return nil, err
+		}
+		defer sourceDir.Close()
+		deadline, bounded := ctx.Deadline()
+		if !bounded {
+			return nil, errors.New("serving source capture requires a bounded checkpoint timeout")
+		}
+		// The worker may have to recover from loss of the agent itself. Its
+		// deadline includes the time available for GPU handback after the dump.
+		if err := snapshotruntime.WriteFileInDir(sourceDir, podcontract.SourceDeadlineFile, 0644, func(w io.Writer) error {
+			_, err := fmt.Fprint(w, deadline.Add(sourceHandbackTimeout).Unix()+1)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		pid, _, err := rt.ResolveContainer(ctx, req.ContainerID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve source before capture: %w", err)
+		}
+		if pid != state.PID {
+			// A replaced container cannot make an offer for the old one.
+			return nil, fmt.Errorf("source container changed before capture (pid %d, expected %d)", pid, state.PID)
+		}
+		if err := renameSourceSignal(sourceDir, podcontract.SourceOfferFile, podcontract.SourceClaimFile); err != nil {
+			return nil, fmt.Errorf("claim source checkpoint offer: %w", err)
+		}
+		criuOpts.LeaveRunning = proto.Bool(true)
+	}
 	captureTimings, err := captureCheckpointFunc(ctx, criuOpts, &cfg.CRIU, data, state, tmpDir, cudaJobFile, log, gpu, req.DumpRetriesRemaining, req.DumpWorthRepeating, req.OnDumpRepeat)
+	if sourceDir != nil {
+		// Even a failed dump may have locked CUDA. Release the workload only
+		// after checking that both the GPU processes and Linux tasks can run.
+		handbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceHandbackTimeout)
+		handbackErr := resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, log)
+		cancel()
+		if handbackErr != nil {
+			signalErr := renameSourceSignal(sourceDir, podcontract.SourceClaimFile, podcontract.SourceFailedFile)
+			return nil, errors.Join(err, fmt.Errorf("hand back checkpoint source: %w", handbackErr), signalErr)
+		}
+	}
+
 	if err != nil {
 		repeats := 0
 		if captureTimings != nil {
@@ -359,6 +416,39 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	log.Info("Checkpoint timing summary", "checkpoint", summary)
 
 	return artifact, nil
+}
+
+const sourceHandbackTimeout = 2 * time.Minute
+
+func renameSourceSignal(dir *os.File, from, to string) error {
+	fd := int(dir.Fd())
+	return unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+}
+
+func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, state *types.CheckpointContainerSnapshot, containerID string, dir *os.File, log logr.Logger) error {
+	pid, _, err := rt.ResolveContainer(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	if pid != state.PID {
+		return errors.New("source container process changed during capture")
+	}
+	pids := snapshotruntime.ProcessTreePIDs(pid)
+	for _, gpuPID := range state.CUDAHostPIDs {
+		if !slices.Contains(pids, gpuPID) {
+			return fmt.Errorf("CUDA process %d no longer belongs to the source", gpuPID)
+		}
+	}
+	if len(pids) == 0 {
+		return errors.New("source process tree disappeared")
+	}
+	if err := cuda.ReviveProcessTree(ctx, state.CUDAHostPIDs, cuda.DefaultHelperBinaryPath, log); err != nil {
+		return err
+	}
+	if released, reason := snapshotruntime.Released(snapshotruntime.HostProcPath, pids); !released {
+		return errors.New(reason)
+	}
+	return renameSourceSignal(dir, podcontract.SourceClaimFile, podcontract.SourceContinueFile)
 }
 
 func inspectContainer(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger, req CheckpointRequest) (*types.CheckpointContainerSnapshot, time.Duration, error) {
