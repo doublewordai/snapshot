@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/lifecyclehooks"
+	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 )
 
@@ -88,6 +89,8 @@ func newCheckpointGate(probe *snapshotv1alpha1.CheckpointReadinessProbe, exec li
 		emitEvents:   true,
 	}
 	switch {
+	case probe.ResumeSource:
+		gate.handler = &lifecyclehooks.FileProbe{Exec: exec, Path: podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFile}
 	case probe.File != nil:
 		gate.handler = &lifecyclehooks.FileProbe{Exec: exec, Path: probe.File.Path}
 	case probe.HTTPGet != nil:
