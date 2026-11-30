@@ -34,7 +34,7 @@ type ContainerSnapshotConfig struct {
 // checkpoint. Snapshot checks it every periodSeconds until it succeeds
 // successThreshold times in a row. A failed check resets the count and
 // Snapshot keeps waiting; the container is never restarted.
-// +kubebuilder:validation:XValidation:rule="has(self.file) != has(self.httpGet)",message="set exactly one of file or httpGet"
+// +kubebuilder:validation:XValidation:rule="(has(self.file) ? 1 : 0) + (has(self.httpGet) ? 1 : 0) + (has(self.resumeSource) ? 1 : 0) == 1",message="set exactly one of file, httpGet or resumeSource"
 type CheckpointReadinessProbe struct {
 	CheckpointReadinessProbeHandler `json:",inline"`
 
@@ -66,6 +66,15 @@ type CheckpointReadinessProbe struct {
 
 // CheckpointReadinessProbeHandler is how the probe checks the application.
 type CheckpointReadinessProbeHandler struct {
+	// ResumeSource negotiates a checkpoint with the application through the control
+	// emptyDir. The agent keeps this source alive, hands back its GPU and releases
+	// the application before publishing the artifact. GPU workloads use
+	// driver-backed capture. A source using multiple GPUs on one node must
+	// opt into cuInterpose. An older agent rejects this probe handler.
+	// +optional
+	// +kubebuilder:validation:Enum=true
+	ResumeSource bool `json:"resumeSource,omitempty"`
+
 	// File succeeds when a regular file exists at the path, inside the
 	// container. Like an exec probe, Snapshot checks it by running a shell
 	// in the container, as the container's user, so the image needs a shell.

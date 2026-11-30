@@ -95,6 +95,11 @@ const (
 	// ReadyForSnapshotPath is ReadyForSnapshotFile as the source container sees
 	// it.
 	ReadyForSnapshotPath = StatusDirPath + "/" + ReadyForSnapshotFile
+	// A resume-capable worker offers a fresh nonce after quiescing. Claim and
+	// release rename the same file so withdrawal cannot race an accepted dump.
+	SourceOfferFile    = "source-offer"
+	SourceClaimFile    = "source-claimed"
+	SourceContinueFile = "source-continue"
 
 	// CUDAJobFileName is the stable name under which the
 	// cuda-checkpoint-helper launch-job wrapper persists the CUDA checkpoint job
@@ -195,7 +200,7 @@ const (
 func IsReservedControlFile(name string) bool {
 	switch name {
 	case RestoreCompleteFile, RestoreFailedFile, ColdStartFile, RefreshEnvironmentFile,
-		RestoreProxyBinaryName, CUDAJobFileName:
+		RestoreProxyBinaryName, CUDAJobFileName, SourceOfferFile, SourceClaimFile, SourceContinueFile:
 		return true
 	}
 	return false
