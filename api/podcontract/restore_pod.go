@@ -236,7 +236,8 @@ func sameContainerMappings(left, right []ContainerMapping) bool {
 // checkpoint seccomp profile. The serving command and probes remain its own.
 func PrepareCaptureSource(pod *corev1.Pod, target, seccompProfile string) (*corev1.Pod, error) {
 	shaped := pod.DeepCopy()
-	err := ensureRestorePodSpec(&shaped.Spec, []ContainerMapping{{Source: target, Destination: target}}, Options{SeccompProfile: seccompProfile})
+	mappings := []ContainerMapping{{Source: target, Destination: target}}
+	err := ensureRestorePodSpec(&shaped.Spec, mappings, Options{SeccompProfile: seccompProfile})
 	if err != nil {
 		return nil, err
 	}
