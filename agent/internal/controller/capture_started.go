@@ -228,6 +228,10 @@ func (w *NodeController) endDeletedCapture(ctx context.Context, content *snapsho
 func (w *NodeController) endRecordedSource(
 	ctx context.Context, content *snapshotv1alpha1.PodSnapshotContent, pod *corev1.Pod, containerName string,
 ) (bool, error) {
+	// The worker owns recovery of a single-use offer, even after an agent restart.
+	if probe := findCheckpointReadinessProbe(content, containerName); probe != nil && probe.ResumeSource {
+		return false, nil
+	}
 	source, found := w.recordedSource(content, pod, containerName)
 	if !found {
 		return false, nil

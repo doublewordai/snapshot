@@ -29,6 +29,7 @@ import (
 
 	"github.com/ai-dynamo/snapshot/agent/internal/executor"
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
+	"github.com/ai-dynamo/snapshot/agent/internal/lifecyclehooks"
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
 	"github.com/ai-dynamo/snapshot/agent/internal/pagebroker"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
@@ -44,6 +45,7 @@ const (
 
 // CheckpointParams carries everything the node driver needs to dump one container.
 type CheckpointParams struct {
+	ResumeSource bool
 	// Pod is the live source pod (already provenance-verified by the reconciler).
 	Pod *corev1.Pod
 	// ContainerName is the single target container to checkpoint.
@@ -250,7 +252,13 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 		return w.failInterruptedCapture(ctx, content, pod, containerName, errAgentRestarted)
 	}
 
-	if handled, err := w.failCheckpointOnContainerExit(ctx, content, pod); handled {
+	probe := findCheckpointReadinessProbe(content, containerName)
+	resumeSource := probe != nil && probe.ResumeSource
+	if resumeSource {
+		if cs := containerStatus(pod, containerName); cs != nil && (cs.RestartCount != 0 || cs.State.Terminated != nil) {
+			return w.captureStatus.setSnapshotContentFailed(ctx, content, "SourceContainerChanged", errors.New("the source container exited or restarted"))
+		}
+	} else if handled, err := w.failCheckpointOnContainerExit(ctx, content, pod); handled {
 		return err
 	}
 	if reason, msg := classifySourcePodLiveness(pod); reason != "" {
@@ -279,6 +287,16 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	now := w.nowFn()
 	ready, next := gate.runProbeIfDue(ctx, pod, containerStatus(pod, containerName), now)
 	if !ready {
+		if cs := containerStatus(pod, containerName); resumeSource && cs != nil && cs.Ready {
+			path := podcontract.SnapshotControlMountPath + "/" + podcontract.SourceDeclinedFile
+			withdrawn, err := lifecyclehooks.FileExists(ctx, w.hookExec, cs.ContainerID, path, gate.timeout)
+			if err != nil {
+				return err
+			}
+			if withdrawn {
+				return w.captureStatus.setSnapshotContentFailed(ctx, content, "SourceAlreadyServing", errors.New("the source withdrew its checkpoint offer"))
+			}
+		}
 		// Pod events wake the work order more often than the period, so the
 		// gate paces the checks and says when the next one is due.
 		if !next.IsZero() {
@@ -507,7 +525,7 @@ var waitForRetry = func(ctx context.Context, delay time.Duration) {
 
 // runCheckpoint executes the dump, then writes the terminal status. It runs inline on the queue
 // item rather than a goroutine of its own, which is what keeps the key claimed for the whole dump.
-// The dump terminates the target, so there is no release step.
+// A continuing source gets one attempt. Its executor owns CUDA and process handback.
 //
 // A returned error means the outcome was not recorded and the queue should retry; a recorded
 // failure returns nil, because retrying a terminal work order achieves nothing.
@@ -530,6 +548,11 @@ func (w *NodeController) runCheckpoint(
 
 	logger := logr.FromContextOrDiscard(ctx)
 	budget := w.config.Checkpoint.ResolveRetryLimit(content.Spec.CheckpointRetryLimit)
+	probe := findCheckpointReadinessProbe(content, containerName)
+	resumeSource := probe != nil && probe.ResumeSource
+	if resumeSource {
+		budget = 0
+	}
 	spent := 0
 	// A workload an earlier attempt put back. Recovery only hears about the
 	// attempt that suspended one, so nothing else would end a revived source.
@@ -557,6 +580,12 @@ func (w *NodeController) runCheckpoint(
 		}
 		if errors.Is(err, errCaptureAlreadyStarted) {
 			return w.failInterruptedCapture(ctx, content, pod, containerName, err)
+		}
+
+		if resumeSource {
+			// The offer is single-use. The executor alone owns GPU handback.
+			// Never run the terminating Job failure or retry path on a serving Pod.
+			return w.failCheckpoint(ctx, logger, content, pod, classifyCaptureFailure(err).reason, err)
 		}
 
 		// Measured while the source is still suspended, so the tree the dump was
@@ -779,7 +808,9 @@ func (w *NodeController) attemptCheckpoint(
 	if action := postRestoreAction(content, containerName); action != nil && action.File != nil {
 		postRestoreFile = action.File.Path
 	}
+	probe := findCheckpointReadinessProbe(content, containerName)
 	params := CheckpointParams{
+		ResumeSource:         probe != nil && probe.ResumeSource,
 		Pod:                  pod,
 		ContainerName:        containerName,
 		ContainerID:          containerID,
@@ -800,7 +831,7 @@ func (w *NodeController) attemptCheckpoint(
 		},
 	}
 	// Success is success even past the deadline: executorCheckpoint returns nil only after it has
-	// stat'd the committed artifact, and the dump has already killed the source. Failing it here
+	// verified the committed artifact. Failing it here
 	// would discard a usable checkpoint and, being terminal, block recovery from ever promoting it.
 	return w.checkpointFn(ctx, params)
 }

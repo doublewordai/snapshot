@@ -55,6 +55,9 @@ func (w *NodeController) executorCheckpoint(ctx context.Context, params Checkpoi
 		} else {
 			verifyErr = fmt.Errorf("verify checkpoint path %s: not a directory", params.HostPath)
 		}
+		if params.ResumeSource {
+			return nil, verifyErr
+		}
 		if killErr := w.killCheckpointProcess(log, params.ContainerPID, "checkpoint verification failed"); killErr != nil {
 			log.Error(killErr, "Failed to kill target after checkpoint verification failure")
 		}
@@ -80,6 +83,8 @@ func (w checkpointRunner) CheckpointMember(ctx context.Context, params Checkpoin
 
 func checkpointRequest(node string, pods kubernetes.Interface, params CheckpointParams) executor.CheckpointRequest {
 	return executor.CheckpointRequest{
+		ResumeSource:         params.ResumeSource,
+		SourcePodUID:         string(params.Pod.UID),
 		ContainerID:          params.ContainerID,
 		ContainerName:        params.ContainerName,
 		ContentUID:           params.ContentUID,
