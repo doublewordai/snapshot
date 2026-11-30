@@ -1035,3 +1035,29 @@ func TestRegularFileBytesReportsAnUnreadableDirectory(t *testing.T) {
 
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestSourceClaimAndWithdrawalHaveOneWinner(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, dir.Close()) })
+	for range 32 {
+		require.NoError(t, os.WriteFile(filepath.Join(dir.Name(), podcontract.SourceOfferFile), []byte("engine"), 0600))
+		claimed := make(chan error, 1)
+		go func() { claimed <- renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceClaimFile) }()
+		withdrawn := renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceDeclinedFile)
+		claim := <-claimed
+		winner := podcontract.SourceDeclinedFile
+		if claim == nil {
+			require.ErrorIs(t, withdrawn, unix.ENOENT)
+			require.NoError(t, renameSourceSignal(dir, podcontract.SourceClaimFile, podcontract.SourceContinueFile))
+			winner = podcontract.SourceContinueFile
+		} else {
+			require.ErrorIs(t, claim, unix.ENOENT)
+			require.NoError(t, withdrawn)
+		}
+		b, err := os.ReadFile(filepath.Join(dir.Name(), winner))
+		require.NoError(t, err)
+		require.Equal(t, "engine", string(b))
+		require.NoError(t, os.Remove(filepath.Join(dir.Name(), winner)))
+	}
+}
