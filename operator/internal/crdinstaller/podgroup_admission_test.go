@@ -59,6 +59,14 @@ func TestPodGroupSnapshotAdmission(t *testing.T) {
 				},
 			}
 		}, ""},
+		{"template-with-resume-source", func(s *snapshotv1.PodGroupSnapshotSpec) {
+			probe := &snapshotv1.CheckpointReadinessProbe{
+				CheckpointReadinessProbeHandler: snapshotv1.CheckpointReadinessProbeHandler{ResumeSource: true},
+			}
+			s.Members[0].PodSnapshotTemplate = &snapshotv1.PodGroupMemberTemplate{
+				Containers: []snapshotv1.ContainerSnapshotConfig{config(probe, nil)},
+			}
+		}, ""},
 		{"group-metadata-with-labels-and-annotations", func(s *snapshotv1.PodGroupSnapshotSpec) {
 			s.PodSnapshotMetadata = &snapshotv1.PodSnapshotTemplateMetadata{
 				Labels:      map[string]string{"example.com/team": "inference"},

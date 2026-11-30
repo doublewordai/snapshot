@@ -161,6 +161,16 @@ spec:
                           format: int32
                           minimum: 1
                           type: integer
+                        resumeSource:
+                          description: |-
+                            ResumeSource negotiates a checkpoint with the application through the control
+                            emptyDir. The agent keeps this source alive, hands back its GPU and releases
+                            the application before publishing the artifact. GPU workloads use
+                            driver-backed capture. A source using multiple GPUs on one node must
+                            opt into cuInterpose. An older agent rejects this probe handler.
+                          enum:
+                          - true
+                          type: boolean
                         successThreshold:
                           default: 1
                           description: SuccessThreshold is how many checks in a row
@@ -176,8 +186,9 @@ spec:
                           type: integer
                       type: object
                       x-kubernetes-validations:
-                      - message: set exactly one of file or httpGet
-                        rule: has(self.file) != has(self.httpGet)
+                      - message: set exactly one of file, httpGet or resumeSource
+                        rule: '(has(self.file) ? 1 : 0) + (has(self.httpGet) ? 1 :
+                          0) + (has(self.resumeSource) ? 1 : 0) == 1'
                     lifecycle:
                       description: |-
                         Lifecycle holds actions Snapshot runs at points in the checkpoint and
@@ -471,6 +482,11 @@ spec:
                   - type
                   type: object
                 type: array
+              lastRestorePodUID:
+                description: |-
+                  LastRestorePodUID records the last reader to acquire this content before
+                  opening its files. Concurrent readers retain their own Pod finalizers.
+                type: string
               source:
                 description: |-
                   Source publishes where the snapshot was taken, written when the content
@@ -549,6 +565,10 @@ spec:
                       memory:
                         description: Memory is the container's memory limit, absent
                           if it had none.
+                        type: string
+                      runtimeFingerprintV1:
+                        description: RuntimeFingerprintV1 identifies the verified
+                          platform layers and execution config.
                         type: string
                     type: object
                 type: object
