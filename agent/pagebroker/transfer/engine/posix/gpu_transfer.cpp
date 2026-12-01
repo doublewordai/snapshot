@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <system_error>
 #include <string>
@@ -17,6 +18,7 @@
 
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -186,6 +188,48 @@ class TransferBuffer {
   CudaMapping mapping_;
 };
 
+// Whether a staged chunk holds only zeros. Nonzero data usually shows within its
+// first block, so the scan costs little for chunks that are written anyway.
+bool IsZero(const void* data, size_t size)
+{
+  const auto* bytes = static_cast<const unsigned char*>(data);
+  constexpr size_t kBlock = 256;
+  size_t offset = 0;
+  for (; offset + kBlock <= size; offset += kBlock) {
+    uint64_t any = 0;
+    for (size_t word = 0; word < kBlock; word += sizeof(uint64_t)) {
+      uint64_t value;
+      std::memcpy(&value, bytes + offset + word, sizeof(value));
+      any |= value;
+    }
+    if (any) {
+      return false;
+    }
+  }
+  for (; offset < size; ++offset) {
+    if (bytes[offset]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether [offset, offset + size) of the file is a hole: no data starts before its end.
+bool IsHole(int fd, size_t offset, size_t size)
+{
+  const off_t data = lseek(fd, static_cast<off_t>(offset), SEEK_DATA);
+  if (data < 0) {
+    if (errno == ENXIO) {
+      return true;
+    }
+    if (errno == EINVAL || errno == EOPNOTSUPP) {
+      return false;  // This filesystem needs a normal read.
+    }
+    throw std::system_error(errno, std::generic_category(), "find GPU extent data");
+  }
+  return static_cast<size_t>(data) >= offset + size;
+}
+
 void RecordCopy(CUresult status, CUevent event, CUstream stream)
 {
   if (status == CUDA_SUCCESS) status = cuEventRecord(event, stream);
@@ -331,6 +375,7 @@ struct TransferPool::Impl {
     size_t size;
     io::Operation operation;
     const Cancellation& cancellation;
+    bool skip_zero_writes;
     size_t next = 0;
     size_t active = 0;
     std::exception_ptr failure;
@@ -488,6 +533,23 @@ struct TransferPool::Impl {
     }
   }
 
+  // A hole holds zeros: clear the device range instead of reading and copying it.
+  void Clear(Lane& lane, const Work& work)
+  {
+    const auto& job = *work.job;
+    gpu::CheckCuda(cuCtxSetCurrent(job.context), "select pooled copy context");
+    const auto& device = *contexts.at(job.context);
+    const auto event = device.events[lane.index]->handle;
+    const auto stream = device.streams[lane.index]->handle;
+    try {
+      RecordCopy(cuMemsetD8Async(job.device + work.offset, 0, work.size, stream), event, stream);
+      WaitForCopy(event);
+    } catch (...) {
+      CheckCleanup(cuStreamSynchronize(stream), "drain pooled CUDA stream");
+      throw;
+    }
+  }
+
   void Run(Lane& lane)
   {
     std::deque<Work> pending;
@@ -506,6 +568,18 @@ struct TransferPool::Impl {
           const auto& job = *work->job;
           if (job.operation == io::Operation::Write) {
             Copy(lane, *work);
+            // Checkpoint files are created empty and sized with ftruncate, so a
+            // chunk left unwritten stays a hole that reads back as zeros. Empty
+            // KV and state pools then cost neither the checkpoint's writes nor
+            // the restore's reads.
+            if (job.skip_zero_writes && IsZero(slots[work->slot].buffer->data(), work->size)) {
+              Complete(*work);
+              continue;
+            }
+          } else if (IsHole(job.file.get(), work->offset, work->size)) {
+            Clear(lane, *work);
+            Complete(*work);
+            continue;
           }
           lane.storage->Submit(work->slot, job.file.get(), job.size, job.operation, work->offset, work->size);
           pending.push_back(*work);
@@ -562,7 +636,18 @@ struct TransferPool::Impl {
     // returns, so the driver's later completion call cannot outlive our DMA.
     gpu::CheckCuda(cuCtxSetCurrent(context), "select pooled extent context");
     gpu::CheckCuda(cuStreamSynchronize(stream), "wait caller transfer stream");
-    auto job = std::make_shared<Job>(Job{std::move(file), context, device, size, operation, cancellation, 0, 0, {}});
+    const int flags = fcntl(file.get(), F_GETFL);
+    if (flags < 0) throw std::system_error(errno, std::generic_category(), "get GPU extent flags");
+    const bool writing = operation == io::Operation::Write;
+    Require((flags & O_ACCMODE) != (writing ? O_RDONLY : O_WRONLY), "invalid GPU extent access mode");
+    struct stat info{};
+    if (fstat(file.get(), &info)) throw std::system_error(errno, std::generic_category(), "stat GPU extent");
+    const bool sized = info.st_size >= 0 && static_cast<uint64_t>(info.st_size) >= size;
+    Require(writing || sized, "GPU extent is shorter than the restore request");
+    // Only a pre-sized, unallocated extent can preserve zeros without writing them.
+    const bool skip_zero_writes = writing && sized && IsHole(file.get(), 0, size);
+    auto job = std::make_shared<Job>(Job{std::move(file), context, device, size, operation, cancellation,
+                                         skip_zero_writes, 0, 0, {}});
     std::unique_lock lock(mutex);
     jobs.push_back(job);
     ++generation;
