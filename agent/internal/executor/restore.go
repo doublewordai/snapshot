@@ -410,6 +410,15 @@ func Restore(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger, r
 	if !usePageBrokerGPU {
 		cleanup()
 	}
+	if cleanupErr == nil {
+		source := storeRestore
+		if req.FromNodeCache {
+			source = cacheRestore
+		}
+		m := manifest.CRIUDump
+		nodeCompressionHistory.observe(m.CompressionWorkload, compressionPlan(m.CompressionPlan),
+			pageBrokerStageDuration+result.CRIURestoreDuration, m.LogicalPageBytes, 0, source)
+	}
 	wall := time.Since(restoreStart)
 	unaccounted := remainingDuration(wall,
 		pageBrokerStageDuration,
