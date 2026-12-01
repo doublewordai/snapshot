@@ -18,6 +18,7 @@
 
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -221,6 +222,9 @@ bool IsHole(int fd, size_t offset, size_t size)
     if (errno == ENXIO) {
       return true;
     }
+    if (errno == EINVAL || errno == EOPNOTSUPP) {
+      return false;  // This filesystem needs a normal read.
+    }
     throw std::system_error(errno, std::generic_category(), "find GPU extent data");
   }
   return static_cast<size_t>(data) >= offset + size;
@@ -371,6 +375,7 @@ struct TransferPool::Impl {
     size_t size;
     io::Operation operation;
     const Cancellation& cancellation;
+    bool skip_zero_writes;
     size_t next = 0;
     size_t active = 0;
     std::exception_ptr failure;
@@ -567,7 +572,7 @@ struct TransferPool::Impl {
             // chunk left unwritten stays a hole that reads back as zeros. Empty
             // KV and state pools then cost neither the checkpoint's writes nor
             // the restore's reads.
-            if (IsZero(slots[work->slot].buffer->data(), work->size)) {
+            if (job.skip_zero_writes && IsZero(slots[work->slot].buffer->data(), work->size)) {
               Complete(*work);
               continue;
             }
@@ -631,7 +636,18 @@ struct TransferPool::Impl {
     // returns, so the driver's later completion call cannot outlive our DMA.
     gpu::CheckCuda(cuCtxSetCurrent(context), "select pooled extent context");
     gpu::CheckCuda(cuStreamSynchronize(stream), "wait caller transfer stream");
-    auto job = std::make_shared<Job>(Job{std::move(file), context, device, size, operation, cancellation, 0, 0, {}});
+    const int flags = fcntl(file.get(), F_GETFL);
+    if (flags < 0) throw std::system_error(errno, std::generic_category(), "get GPU extent flags");
+    const bool writing = operation == io::Operation::Write;
+    Require((flags & O_ACCMODE) != (writing ? O_RDONLY : O_WRONLY), "invalid GPU extent access mode");
+    struct stat info{};
+    if (fstat(file.get(), &info)) throw std::system_error(errno, std::generic_category(), "stat GPU extent");
+    const bool sized = info.st_size >= 0 && static_cast<uint64_t>(info.st_size) >= size;
+    Require(writing || sized, "GPU extent is shorter than the restore request");
+    // Only a pre-sized, unallocated extent can preserve zeros without writing them.
+    const bool skip_zero_writes = writing && sized && IsHole(file.get(), 0, size);
+    auto job = std::make_shared<Job>(Job{std::move(file), context, device, size, operation, cancellation,
+                                         skip_zero_writes, 0, 0, {}});
     std::unique_lock lock(mutex);
     jobs.push_back(job);
     ++generation;

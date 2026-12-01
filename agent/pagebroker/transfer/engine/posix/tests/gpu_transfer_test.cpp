@@ -143,6 +143,19 @@ TEST_F(CudaTransfer, ReusesSlotsAcrossFilesAndPartialFinalChunks)
   }
 }
 
+TEST_F(CudaTransfer, ReplacesExistingDataWithZeros)
+{
+  const std::array contexts{gpu_.context};
+  auto pool = MakePool(contexts, {2, chunk_bytes});
+  auto file = CreateFile();
+  Cancellation cancellation;
+  ASSERT_EQ(pwrite(file.get(), source_.data(), data_bytes, 0), static_cast<ssize_t>(data_bytes));
+  ASSERT_EQ(cuMemsetD8(gpu_.memory, 0, data_bytes), CUDA_SUCCESS);
+  ASSERT_NO_THROW(pool->Checkpoint(file.get(), gpu_.context, gpu_.memory, data_bytes, gpu_.stream, cancellation));
+  ASSERT_EQ(pread(file.get(), source_.data(), data_bytes, 0), static_cast<ssize_t>(data_bytes));
+  EXPECT_EQ(source_, std::vector<unsigned char>(data_bytes));
+}
+
 TEST_F(CudaTransfer, FailedReadDoesNotPoisonNextFile)
 {
   const std::array contexts{gpu_.context};
