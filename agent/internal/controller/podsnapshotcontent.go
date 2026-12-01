@@ -35,6 +35,7 @@ import (
 
 // CheckpointParams carries everything the node driver needs to dump one container.
 type CheckpointParams struct {
+	SnapshotName string
 	ResumeSource bool
 	// Pod is the live source pod (already provenance-verified by the reconciler).
 	Pod *corev1.Pod
@@ -590,6 +591,7 @@ func (w *NodeController) attemptCheckpoint(
 	}
 	probe := findCheckpointReadinessProbe(content, containerName)
 	params := CheckpointParams{
+		SnapshotName:         content.Spec.PodSnapshotRef.Name,
 		ResumeSource:         probe != nil && probe.ResumeSource,
 		Pod:                  pod,
 		ContainerName:        containerName,
@@ -941,6 +943,7 @@ func (w *NodeController) executorCheckpoint(ctx context.Context, params Checkpoi
 	log := logr.FromContextOrDiscard(ctx)
 
 	req := executor.CheckpointRequest{
+		SnapshotName:         params.SnapshotName,
 		ResumeSource:         params.ResumeSource,
 		SourcePodUID:         string(params.Pod.UID),
 		ContainerID:          params.ContainerID,

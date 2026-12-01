@@ -135,5 +135,8 @@ data:
       allowUprobes: {{ .Values.config.criu.allowUprobes }}
       skipInFlight: {{ .Values.config.criu.skipInFlight }}
       compress: {{ .Values.config.criu.compress }}
+      {{- if .Values.config.criu.autoCompress }}
+      autoCompress: true
+      {{- end }}
       compressBlockSize: {{ .Values.config.criu.compressBlockSize | int }}
       decompressThreads: {{ .Values.config.criu.decompressThreads | int }}
