@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 {{- include "snapshot.provenanceChecks" . }}
 {{- include "snapshot.validateRuntime" . -}}
 {{- if hasKey .Values.image.pageBroker "tag" -}}
@@ -14,9 +17,6 @@
 {{- $kubeletPodsDir := printf "%s/pods" (include "snapshot.kubeletRootDir" .) -}}
 {{- $pageBrokerControlPath := include "snapshot.pageBrokerControlPath" . -}}
 {{- $pageBrokerStagingPath := include "snapshot.pageBrokerStagingPath" . -}}
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
-
 {{- if .Values.daemonset.enabled }}
 {{- if and .Values.daemonset.remoteControlPlane .Values.operator.enabled }}
 {{- fail "remoteControlPlane requires operator.enabled=false on the provider" }}

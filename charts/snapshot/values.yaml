@@ -427,6 +427,7 @@ config:
     # Advanced options
     autoDedup: false        # Auto-deduplication of memory pages
     lazyPages: false        # Lazy page migration (experimental)
+    autoCompress: false            # Select CRIU page compression on each node
     compress: false                # Compress memory pages with LZ4 as CRIU dumps them
     compressBlockSize: 0           # Bytes per compressed block, at most 4 MiB; 0 keeps CRIU's default
     decompressThreads: 0           # Threads that decompress a compressed checkpoint on restore; 0 lets CRIU choose
