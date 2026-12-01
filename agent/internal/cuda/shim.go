@@ -44,7 +44,18 @@ func unlock(ctx context.Context, pid int, helperBinaryPath string, log logr.Logg
 }
 
 func getState(ctx context.Context, pid int, helperBinaryPath string) (string, error) {
-	cmd := exec.CommandContext(ctx, helperBinaryPath, "--get-state", "--pid", strconv.Itoa(pid))
+	return getStateWithJob(ctx, pid, helperBinaryPath, "", false)
+}
+
+func getStateWithJob(ctx context.Context, pid int, helperBinaryPath, jobFile string, ownProcessGroup bool) (string, error) {
+	args := []string{"--get-state", "--pid", strconv.Itoa(pid)}
+	if jobFile != "" {
+		args = append(args, "--job-file", jobFile)
+	}
+	cmd := exec.CommandContext(ctx, helperBinaryPath, args...)
+	if ownProcessGroup {
+		snapshotruntime.SetProcessGroupCancellation(cmd, helperWaitDelay)
+	}
 	output, err := cmd.CombinedOutput()
 	state := strings.TrimSpace(string(output))
 	if err != nil {
@@ -57,7 +68,14 @@ func getState(ctx context.Context, pid int, helperBinaryPath string) (string, er
 }
 
 func runAction(ctx context.Context, pid int, action, deviceMap, helperBinaryPath string, ownProcessGroup bool, log logr.Logger) error {
+	return runJobAction(ctx, pid, action, deviceMap, helperBinaryPath, "", ownProcessGroup, log)
+}
+
+func runJobAction(ctx context.Context, pid int, action, deviceMap, helperBinaryPath, jobFile string, ownProcessGroup bool, log logr.Logger) error {
 	args := []string{"--action", action, "--pid", strconv.Itoa(pid)}
+	if jobFile != "" {
+		args = append(args, "--job-file", jobFile)
+	}
 	if action == actionRestore && deviceMap != "" {
 		args = append(args, "--device-map", deviceMap)
 	}

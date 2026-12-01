@@ -42,15 +42,42 @@ func ProcessStates(ctx context.Context, pids []int, helperBinaryPath string) (ma
 // remapping is needed, because the workload is being handed back the GPUs it
 // never released.
 func ReviveProcessTree(ctx context.Context, pids []int, helperBinaryPath string, log logr.Logger) error {
+	return ReviveSource(ctx, pids, helperBinaryPath, "", log)
+}
+
+// ReviveSource runs each operation serially against the source's live CUDA job
+// file. The staged artifact is reserved for future restore Pods.
+func ReviveSource(ctx context.Context, pids []int, helperBinaryPath, jobFile string, log logr.Logger) error {
+	var locked []int
 	for _, pid := range pids {
-		if err := reviveProcess(ctx, pid, helperBinaryPath, log); err != nil {
-			return err
+		state, err := getStateWithJob(ctx, pid, helperBinaryPath, jobFile, true)
+		if err != nil {
+			return fmt.Errorf("read GPU state of process %d: %w", pid, err)
+		}
+		switch state {
+		case StateRunning:
+			continue
+		case StateCheckpointed:
+			if err := reviveAction(ctx, pid, actionRestore, helperBinaryPath, jobFile, log); err != nil {
+				return fmt.Errorf("restore process %d: %w", pid, err)
+			}
+		case StateLocked:
+			// Already restored or never checkpointed.
+		default:
+			return fmt.Errorf("process %d is %q and cannot be revived", pid, state)
+		}
+		locked = append(locked, pid)
+	}
+	// Rank-local restore is complete across the whole tree before any rank unlocks.
+	for _, pid := range locked {
+		if err := reviveAction(ctx, pid, actionUnlock, helperBinaryPath, jobFile, log); err != nil {
+			return fmt.Errorf("unlock process %d: %w", pid, err)
 		}
 	}
 	// Revived only if every process is back to running: one left behind makes
 	// the tree unusable to whatever holds the others.
 	for _, pid := range pids {
-		state, err := getState(ctx, pid, helperBinaryPath)
+		state, err := getStateWithJob(ctx, pid, helperBinaryPath, jobFile, true)
 		if err != nil {
 			return fmt.Errorf("confirm process %d resumed: %w", pid, err)
 		}
@@ -61,42 +88,11 @@ func ReviveProcessTree(ctx context.Context, pids []int, helperBinaryPath string,
 	return nil
 }
 
-// reviveProcess walks one process back to running from wherever it stopped.
-func reviveProcess(ctx context.Context, pid int, helperBinaryPath string, log logr.Logger) error {
-	state, err := getState(ctx, pid, helperBinaryPath)
-	if err != nil {
-		return fmt.Errorf("read GPU state of process %d: %w", pid, err)
-	}
-	switch state {
-	case StateRunning:
-		return nil
-	case StateLocked:
-		if err := reviveAction(ctx, pid, actionUnlock, helperBinaryPath, log); err != nil {
-			return fmt.Errorf("unlock process %d: %w", pid, err)
-		}
-		return nil
-	case StateCheckpointed:
-		// Restoring in place, so the device map stays empty: these are the same
-		// GPUs the process was using.
-		if err := reviveAction(ctx, pid, actionRestore, helperBinaryPath, log); err != nil {
-			return fmt.Errorf("restore process %d: %w", pid, err)
-		}
-		if err := reviveAction(ctx, pid, actionUnlock, helperBinaryPath, log); err != nil {
-			return fmt.Errorf("unlock process %d after restore: %w", pid, err)
-		}
-		return nil
-	default:
-		// StateFailed, or anything the helper does not name: the driver cannot
-		// account for this process, so nothing can hand its GPUs back.
-		return fmt.Errorf("process %d is %q and cannot be revived", pid, state)
-	}
-}
-
 // reviveAction runs one helper action in its own process group. restore and
 // unlock normally run inside nsrestore and rely on the agent killing that
 // group; revival runs them from the agent, where no such kill exists, so
 // without their own group a helper child holding the output pipe would block
 // past the caller's deadline.
-func reviveAction(ctx context.Context, pid int, action, helperBinaryPath string, log logr.Logger) error {
-	return runAction(ctx, pid, action, "", helperBinaryPath, true, log)
+func reviveAction(ctx context.Context, pid int, action, helperBinaryPath, jobFile string, log logr.Logger) error {
+	return runJobAction(ctx, pid, action, "", helperBinaryPath, jobFile, true, log)
 }
