@@ -26,7 +26,6 @@ import (
 
 	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
-	"github.com/ai-dynamo/snapshot/operator/internal/protocol"
 	operatortypes "github.com/ai-dynamo/snapshot/operator/internal/types"
 )
 
@@ -173,7 +172,7 @@ func (r *SnapshotJobReconciler) reconcileResources(ctx context.Context, sj *snap
 		if cuInterposeEnabled {
 			// buildSourceJob has already validated the single target.
 			target := sj.Spec.PodSnapshotTemplate.TargetContainers[0]
-			if err := protocol.ShapeCuInterposeCapture(&desiredJob.Spec.Template, target, r.CuInterposeContainer); err != nil {
+			if err := podcontract.ShapeCuInterposeCapture(&desiredJob.Spec.Template, target, r.CuInterposeContainer); err != nil {
 				return terminalObservation(snapshotv1alpha1.ReasonInvalidSpec, err), ctrl.Result{}, nil
 			}
 		}
