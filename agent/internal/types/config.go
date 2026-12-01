@@ -268,6 +268,8 @@ type CRIUSettings struct {
 	// Compress makes CRIU compress memory pages with LZ4 as it dumps them.
 	// The setting is recorded in the checkpoint, so its restore decompresses.
 	Compress bool `yaml:"compress"`
+	// AutoCompress selects a page layout from observed capture and restore costs.
+	AutoCompress bool `yaml:"autoCompress,omitempty"`
 	// CompressBlockSize is the size in bytes of each compressed block, at
 	// most 4 MiB; 0 keeps CRIU's default.
 	CompressBlockSize uint32 `yaml:"compressBlockSize"`

@@ -221,6 +221,27 @@ restarts the agent pod on each node.
 | `libDir`            | `/usr/local/lib/snapshot/criu-plugins` | CRIU plugin directory used by the chart.                                                 |
 | `allowUprobes`      | `true`                                 | Kernel/userspace probe compatibility.                                                    |
 | `skipInFlight`      | `true`                                 | Skip in-flight TCP connections.                                                          |
+| `autoCompress` | `false` | Choose CRIU page compression from the node's measured capture and restore times. |
 | `compress`          | `false`                                | Compress memory pages with LZ4 as CRIU dumps them. Needs a CRIU built with compression.  |
 | `compressBlockSize` | `0`                                    | Bytes per compressed block, at most 4 MiB. `0` keeps CRIU's default.                     |
 | `decompressThreads` | `0`                                    | Restore threads for a compressed checkpoint, at most 1024. `0`: automatic.               |
+
+With `autoCompress` and no comparable observations, a dedicated capture uses `compress` as its initial
+choice. A serving source on memory-backed staging initially starts with a raw dump. After
+GPU handback, the agent can compress its unpublished CRIU pages with go-criu.
+It samples the pages and checks memory and staging headroom before conversion.
+A conversion that times out or yields no reduction keeps the raw images.
+
+New snapshots use observations from the same node, store, GPU configuration,
+resource limits and capture path. Repeated captures of a snapshot also keep
+measurements for its own workload and image. The agent compares raw
+pages and inline LZ4 with 256 KiB and 1 MiB blocks. Offline conversion uses
+one system page per block. CRIU chooses decompression concurrency on restore.
+The agent compares time per logical CRIU byte. Dedicated captures include
+publication time. Serving captures count the CRIU dump while the source is
+paused. The agent compares restore times separately for reads from the store and the
+node cache, weighted by observed reuse once all candidates have data for the
+path. Within 5% of the fastest estimate, it prefers fewer stored bytes. It
+periodically revisits the alternatives using ordinary captures. History covers
+up to 256 workload and comparison-group entries and resets when the agent restarts. The timing
+summary records the selected plan and the time spent converting pages.

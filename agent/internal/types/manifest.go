@@ -96,6 +96,10 @@ type CRIUDumpManifest struct {
 	// process with credentials, as criu.RecordedLSMLabels reads the images.
 	// A checkpoint captured before it was recorded reads as unlabeled.
 	LSMLabels bool `yaml:"lsmLabels,omitempty"`
+	// Optional measurements bind restore feedback to the original capture.
+	CompressionWorkload string `yaml:"compressionWorkload,omitempty"`
+	CompressionPlan     string `yaml:"compressionPlan,omitempty"`
+	LogicalPageBytes    uint64 `yaml:"logicalPageBytes,omitempty"`
 }
 
 func NewCRIUDumpManifest(criuOpts *criurpc.CriuOpts, settings CRIUSettings) CRIUDumpManifest {
