@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package protocol
+package podcontract
 
 import (
 	"fmt"
@@ -11,9 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
-
-	"github.com/ai-dynamo/snapshot/api/podcontract"
-	operatortypes "github.com/ai-dynamo/snapshot/operator/internal/types"
 )
 
 const (
@@ -35,7 +32,14 @@ const (
 // starts the target under the launcher, which receives the runtime-resolved
 // environment, so Pod environment sources and argument boundaries stay unchanged. It
 // validates everything before changing the template.
-func ShapeCuInterposeCapture(template *corev1.PodTemplateSpec, targetName string, installer operatortypes.CuInterposeContainerConfiguration) error {
+func ShapeCuInterposeCapture(
+	template *corev1.PodTemplateSpec,
+	targetName string,
+	installer CuInterposeContainerConfiguration,
+) error {
+	if err := installer.Validate(); err != nil {
+		return err
+	}
 	if err := checkCuInterposeReservedNames(&template.Spec); err != nil {
 		return err
 	}
@@ -43,15 +47,18 @@ func ShapeCuInterposeCapture(template *corev1.PodTemplateSpec, targetName string
 	if err != nil {
 		return err
 	}
-	target.Command = append(podcontract.CuInterposeLauncherPrefix(), target.Command...)
+	target.Command = append(CuInterposeLauncherPrefix(), target.Command...)
 	target.VolumeMounts = append(target.VolumeMounts, corev1.VolumeMount{
-		Name: cuInterposeVolumeName, MountPath: podcontract.CuInterposeMountPath, ReadOnly: true,
+		Name: cuInterposeVolumeName, MountPath: CuInterposeMountPath, ReadOnly: true,
 	})
 	template.Spec.Volumes = append(template.Spec.Volumes, corev1.Volume{
 		Name:         cuInterposeVolumeName,
 		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 	})
-	template.Spec.InitContainers = append(template.Spec.InitContainers, cuInterposeInstaller(template.Spec.SecurityContext, installer))
+	template.Spec.InitContainers = append(
+		template.Spec.InitContainers,
+		cuInterposeInstaller(template.Spec.SecurityContext, installer),
+	)
 	return nil
 }
 
@@ -90,9 +97,14 @@ func cuInterposeTarget(spec *corev1.PodSpec, name string) (*corev1.Container, er
 	}
 	for _, mount := range target.VolumeMounts {
 		mountPath := path.Clean(mount.MountPath)
-		if mount.Name == cuInterposeVolumeName || mountPath == podcontract.CuInterposeMountPath ||
-			strings.HasPrefix(mountPath, podcontract.CuInterposeMountPath+"/") {
-			return nil, fmt.Errorf("container %q: mount %q at %q conflicts with cuinterpose delivery", name, mount.Name, mount.MountPath)
+		if mount.Name == cuInterposeVolumeName || mountPath == CuInterposeMountPath ||
+			strings.HasPrefix(mountPath, CuInterposeMountPath+"/") {
+			return nil, fmt.Errorf(
+				"container %q: mount %q at %q conflicts with cuinterpose delivery",
+				name,
+				mount.Name,
+				mount.MountPath,
+			)
 		}
 	}
 	return target, nil
@@ -100,12 +112,18 @@ func cuInterposeTarget(spec *corev1.PodSpec, name string) (*corev1.Container, er
 
 // cuInterposeInstaller copies the payload as a nonroot user, so Pods with runAsNonRoot
 // can start it too. Equal requests and limits keep a Guaranteed Pod's QoS class.
-func cuInterposeInstaller(podSecurity *corev1.PodSecurityContext, installer operatortypes.CuInterposeContainerConfiguration) corev1.Container {
+func cuInterposeInstaller(
+	podSecurity *corev1.PodSecurityContext,
+	installer CuInterposeContainerConfiguration,
+) corev1.Container {
 	uid := cuInterposeInstallerUID
 	if podSecurity != nil && podSecurity.RunAsUser != nil && *podSecurity.RunAsUser > 0 {
 		uid = *podSecurity.RunAsUser
 	}
-	resources := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi")}
+	resources := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("100m"),
+		corev1.ResourceMemory: resource.MustParse("64Mi"),
+	}
 	return corev1.Container{
 		Name:            cuInterposeInitContainerName,
 		Image:           installer.Image,
@@ -114,12 +132,12 @@ func cuInterposeInstaller(podSecurity *corev1.PodSecurityContext, installer oper
 		Args: []string{
 			"--preserve=mode", "--",
 			cuInterposeImageFrontend, cuInterposeImageCore, cuInterposeImageLauncher,
-			podcontract.CuInterposeMountPath + "/",
+			CuInterposeMountPath + "/",
 		},
 		// The agent image is CUDA-based and requests every GPU. The copy needs none,
 		// and the NVIDIA runtime's device and driver setup can exceed the memory limit.
 		Env:          []corev1.EnvVar{{Name: "NVIDIA_VISIBLE_DEVICES", Value: "void"}},
-		VolumeMounts: []corev1.VolumeMount{{Name: cuInterposeVolumeName, MountPath: podcontract.CuInterposeMountPath}},
+		VolumeMounts: []corev1.VolumeMount{{Name: cuInterposeVolumeName, MountPath: CuInterposeMountPath}},
 		Resources:    corev1.ResourceRequirements{Requests: resources, Limits: resources.DeepCopy()},
 		SecurityContext: &corev1.SecurityContext{
 			RunAsUser:                ptr.To(uid),
