@@ -84,6 +84,7 @@ func (w checkpointRunner) CheckpointMember(ctx context.Context, params Checkpoin
 func checkpointRequest(node string, pods kubernetes.Interface, params CheckpointParams) executor.CheckpointRequest {
 	return executor.CheckpointRequest{
 		ResumeSource:         params.ResumeSource,
+		SnapshotName:         params.SnapshotName,
 		SourcePodUID:         string(params.Pod.UID),
 		ContainerID:          params.ContainerID,
 		ContainerName:        params.ContainerName,

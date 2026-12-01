@@ -139,6 +139,7 @@ func SuspendedSourceOf(err error) (SuspendedSource, bool) {
 
 // CheckpointRequest holds the content-owned inputs for a checkpoint operation.
 type CheckpointRequest struct {
+	SnapshotName  string
 	ResumeSource  bool
 	SourcePodUID  string
 	ContainerID   string
@@ -229,6 +230,7 @@ type checkpointPhaseTimings struct {
 	// compressed when Compressed is set. With CRIUDump's written bytes it
 	// gives the compression ratio.
 	PagesImageBytes uint64
+	PagesMeasured   bool
 	Compressed      bool
 }
 
@@ -364,6 +366,14 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		}
 	}
 
+	key, plan := selectCompression(req, state, cfg, tmpDir, usePageBrokerGPU)
+	if key != "" {
+		// A concurrent capture may use another plan. Resolve into a private config,
+		// shared by the dump options, the saved manifest and all retries.
+		resolved := *cfg
+		plan.apply(&resolved.CRIU)
+		cfg = &resolved
+	}
 	criuOpts, data, err := configureCheckpoint(log, state, req, cfg, tmpDir, usePageBrokerGPU)
 	if err != nil {
 		return result, failStep(StepConfigureCheckpoint, err)
@@ -468,6 +478,30 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		return result, sourceNeedsRecovery(err, state.CUDAHostPIDs, data.CuInterpose.UsesCoordinator(), usePageBrokerGPU, result.DumpRetries)
 	}
 	result.SourceEnded = !req.ResumeSource
+
+	var offlineDuration time.Duration
+	if key != "" && captureTimings.CRIUDump != nil {
+		if plan == afterResume {
+			start := time.Now()
+			stored, compressed, convertErr := compressAfterResume(ctx, tmpDir, captureTimings.PagesImageBytes, log)
+			if convertErr != nil {
+				return result, fmt.Errorf("prepare checkpoint for publication: %w", convertErr)
+			}
+			offlineDuration = time.Since(start)
+			captureTimings.PagesImageBytes = stored
+			captureTimings.Compressed = compressed
+			if compressed {
+				data.CRIUDump.CRIU.Compress = true
+				data.CRIUDump.CRIU.CompressBlockSize = uint32(os.Getpagesize())
+			}
+		}
+		data.CRIUDump.CompressionWorkload = key
+		data.CRIUDump.CompressionPlan = string(plan)
+		data.CRIUDump.LogicalPageBytes = captureTimings.CRIUDump.WrittenBytes
+		if err := types.WriteManifest(tmpDir, data); err != nil {
+			return result, err
+		}
+	}
 	dumpComplete = true
 
 	// A CUDA process can exit between the last live check and CRIU freezing
@@ -491,6 +525,13 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	committed = true
 	switchDuration := time.Since(switchStart)
 
+	if captureTimings.DumpRetries == 0 && captureTimings.PagesMeasured {
+		cost := captureTimings.CRIUDumpDuration
+		if !req.ResumeSource {
+			cost += offlineDuration + switchDuration
+		}
+		nodeCompressionHistory.observe(key, plan, cost, data.CRIUDump.LogicalPageBytes, captureTimings.PagesImageBytes, captureObservation)
+	}
 	wall := time.Since(checkpointStart)
 	// groupDuration is the time spent in the pod group's admission and
 	// barriers, mostly waiting for the other members.
@@ -500,7 +541,7 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		captureTimings.CUDACheckpointDuration,
 		captureTimings.CRIUDumpDuration,
 		captureTimings.OverlayCaptureDuration,
-		switchDuration,
+		switchDuration, offlineDuration,
 		groupDuration,
 		captureTimings.NetworkPreparationDuration,
 	)
@@ -534,6 +575,10 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 			"pages_image_bytes": captureTimings.PagesImageBytes,
 			"compressed":        captureTimings.Compressed,
 		}
+	}
+	if key != "" {
+		summary["compression_plan"] = plan
+		summary["offline_compression"] = offlineDuration.String()
 	}
 	if !req.StartedAt.IsZero() {
 		summary["started_to_complete"] = time.Since(req.StartedAt).String()
@@ -1114,7 +1159,9 @@ func dumpCheckpoint(
 	}
 	timings.CRIUDump = dumpStats
 	timings.Compressed = criuSettings != nil && criuSettings.Compress
-	if timings.PagesImageBytes, err = pagesImageBytes(checkpointDir); err != nil {
+	timings.PagesImageBytes, err = pagesImageBytes(checkpointDir)
+	timings.PagesMeasured = err == nil
+	if err != nil {
 		log.Error(err, "Could not measure CRIU's pages images")
 	}
 

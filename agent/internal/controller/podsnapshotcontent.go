@@ -45,6 +45,7 @@ const (
 
 // CheckpointParams carries everything the node driver needs to dump one container.
 type CheckpointParams struct {
+	SnapshotName string
 	ResumeSource bool
 	// Pod is the live source pod (already provenance-verified by the reconciler).
 	Pod *corev1.Pod
@@ -809,7 +810,12 @@ func (w *NodeController) attemptCheckpoint(
 		postRestoreFile = action.File.Path
 	}
 	probe := findCheckpointReadinessProbe(content, containerName)
+	var snapshotName string
+	if ref := content.Spec.PodSnapshotRef; ref != nil {
+		snapshotName = ref.Name
+	}
 	params := CheckpointParams{
+		SnapshotName:         snapshotName,
 		ResumeSource:         probe != nil && probe.ResumeSource,
 		Pod:                  pod,
 		ContainerName:        containerName,
