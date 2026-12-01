@@ -102,7 +102,7 @@ class CudaTransfer : public testing::Test {
     std::vector<unsigned char> saved(data_bytes);
     ASSERT_EQ(pread(file.get(), saved.data(), data_bytes, 0), static_cast<ssize_t>(data_bytes));
     EXPECT_EQ(saved, source_);
-    ASSERT_EQ(cuMemsetD8(gpu_.memory, 0, data_bytes), CUDA_SUCCESS);
+    ASSERT_EQ(cuMemsetD8Async(gpu_.memory, 0, data_bytes, gpu_.stream), CUDA_SUCCESS);
     ASSERT_NO_THROW(pool.Restore(file.get(), gpu_.context, gpu_.memory, data_bytes, gpu_.stream, cancellation));
     std::vector<unsigned char> restored(data_bytes);
     ASSERT_EQ(cuMemcpyDtoH(restored.data(), gpu_.memory, data_bytes), CUDA_SUCCESS);
@@ -127,7 +127,7 @@ TEST_F(CudaTransfer, LeavesZeroChunksAsHolesAndClearsThemOnRestore)
   EXPECT_EQ(lseek(file.get(), 0, SEEK_HOLE), static_cast<off_t>(chunk_bytes));
   EXPECT_EQ(lseek(file.get(), chunk_bytes, SEEK_DATA), static_cast<off_t>(2 * chunk_bytes));
   // Restore over nonzero memory: the holes must come back as zeros.
-  ASSERT_EQ(cuMemsetD8(gpu_.memory, 0xff, data_bytes), CUDA_SUCCESS);
+  ASSERT_EQ(cuMemsetD8Async(gpu_.memory, 0xff, data_bytes, gpu_.stream), CUDA_SUCCESS);
   ASSERT_NO_THROW(pool->Restore(file.get(), gpu_.context, gpu_.memory, data_bytes, gpu_.stream, cancellation));
   std::vector<unsigned char> restored(data_bytes);
   ASSERT_EQ(cuMemcpyDtoH(restored.data(), gpu_.memory, data_bytes), CUDA_SUCCESS);
@@ -150,7 +150,7 @@ TEST_F(CudaTransfer, ReplacesExistingDataWithZeros)
   auto file = CreateFile();
   Cancellation cancellation;
   ASSERT_EQ(pwrite(file.get(), source_.data(), data_bytes, 0), static_cast<ssize_t>(data_bytes));
-  ASSERT_EQ(cuMemsetD8(gpu_.memory, 0, data_bytes), CUDA_SUCCESS);
+  ASSERT_EQ(cuMemsetD8Async(gpu_.memory, 0, data_bytes, gpu_.stream), CUDA_SUCCESS);
   ASSERT_NO_THROW(pool->Checkpoint(file.get(), gpu_.context, gpu_.memory, data_bytes, gpu_.stream, cancellation));
   ASSERT_EQ(pread(file.get(), source_.data(), data_bytes, 0), static_cast<ssize_t>(data_bytes));
   EXPECT_EQ(source_, std::vector<unsigned char>(data_bytes));
@@ -223,8 +223,8 @@ TEST_F(CudaTransfer, PoolRoundTripConcurrentFilesAndRecovery)
     });
     ASSERT_NO_THROW(pool.Checkpoint(second.get(), other.context, other.memory, data_bytes, other.stream, cancellation));
     ASSERT_NO_THROW(write.get());
-    ASSERT_EQ(cuMemsetD8(gpu_.memory, 0, data_bytes), CUDA_SUCCESS);
-    ASSERT_EQ(cuMemsetD8(other.memory, 0, data_bytes), CUDA_SUCCESS);
+    ASSERT_EQ(cuMemsetD8Async(gpu_.memory, 0, data_bytes, gpu_.stream), CUDA_SUCCESS);
+    ASSERT_EQ(cuMemsetD8Async(other.memory, 0, data_bytes, other.stream), CUDA_SUCCESS);
     auto read = std::async(std::launch::async, [&] {
       pool.Restore(first.get(), gpu_.context, gpu_.memory, data_bytes, gpu_.stream, cancellation);
     });
@@ -284,7 +284,7 @@ TEST(PooledTransfer, RoutesConcurrentExtentsAcrossAllDevices)
         ASSERT_EQ(ftruncate(device->file.get(), 0), 0);
         ASSERT_EQ(ftruncate(device->file.get(), data_bytes), 0);
       } else {
-        ASSERT_EQ(cuMemsetD8(device->memory, 0, data_bytes), CUDA_SUCCESS);
+        ASSERT_EQ(cuMemsetD8Async(device->memory, 0, data_bytes, device->stream), CUDA_SUCCESS);
       }
     }
     std::vector<std::future<void>> futures;
