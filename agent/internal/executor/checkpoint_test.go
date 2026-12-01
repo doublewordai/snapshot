@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -1060,4 +1061,22 @@ func TestSourceClaimAndWithdrawalHaveOneWinner(t *testing.T) {
 		require.Equal(t, "engine", string(b))
 		require.NoError(t, os.Remove(filepath.Join(dir.Name(), winner)))
 	}
+}
+
+func TestFailedSharedSourceRestartsWithoutContinue(t *testing.T) {
+	path := t.TempDir()
+	dir, err := os.Open(path)
+	require.NoError(t, err)
+	defer dir.Close()
+	require.NoError(t, os.WriteFile(filepath.Join(path, podcontract.SourceClaimFile), nil, 0600))
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	fd, err := unix.PidfdOpen(cmd.Process.Pid, 0)
+	require.NoError(t, err)
+	defer unix.Close(fd)
+	require.NoError(t, failClaimedSource(dir, fd))
+	require.Error(t, cmd.Wait())
+	require.FileExists(t, filepath.Join(path, podcontract.SourceFailedFile))
+	require.NoFileExists(t, filepath.Join(path, podcontract.SourceContinueFile))
 }

@@ -57,6 +57,12 @@ func PrepareCuInterpose(ctx context.Context, target CuInterposeTarget, checkpoin
 	return runCuInterposeInContainer(ctx, cuInterposePrepare, target, checkpointDir)
 }
 
+// RestoreCuInterposeSource reconstructs and verifies shared mappings in the
+// original participants while the serving engine still waits for handback.
+func RestoreCuInterposeSource(ctx context.Context, target CuInterposeTarget, checkpointDir string) error {
+	return runCuInterposeInContainer(ctx, cuInterposeRestore, target, checkpointDir)
+}
+
 func runCuInterposeInContainer(ctx context.Context, operation cuInterposeOperation, target CuInterposeTarget, checkpointDir string) error {
 	processDir := filepath.Join(target.ProcRoot, strconv.Itoa(target.HostPID))
 	mountNS, err := os.Open(filepath.Join(processDir, "ns/mnt"))

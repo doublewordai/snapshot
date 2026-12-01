@@ -7,10 +7,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
 	"github.com/ai-dynamo/snapshot/api/podcontract"
@@ -321,5 +323,42 @@ func TestPrepareLiveJobFileRejectsSymlinkDestination(t *testing.T) {
 	}
 	if string(content) != "must-not-change" {
 		t.Fatalf("symlink target changed to %q", content)
+	}
+}
+
+func TestReviveSourceRestoresAllRanksBeforeUnlockUsingLiveJob(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		dir := t.TempDir()
+		t.Setenv("RANK_STATE", dir)
+		helper := filepath.Join(dir, "helper")
+		job := filepath.Join(dir, "live-job")
+		t.Setenv("EXPECTED_JOB", job)
+		for _, pid := range []string{"41", "42"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, pid), []byte("checkpointed"), 0600))
+		}
+		t.Setenv("FAIL_SECOND", strconv.FormatBool(fail))
+		require.NoError(t, os.WriteFile(helper, []byte(`#!/bin/sh
+set -eu
+case "$1" in
+  --get-state) test "$4" = --job-file && test "$5" = "$EXPECTED_JOB"; cat "$RANK_STATE/$3";;
+  --action)
+    test "$5" = --job-file && test "$6" = "$EXPECTED_JOB"
+    echo "$2 $4" >>"$RANK_STATE/trace"
+    case "$2" in
+      restore) if [ "$4" = 42 ] && [ "$FAIL_SECOND" = true ]; then exit 1; fi; echo locked >"$RANK_STATE/$4";;
+      unlock) echo running >"$RANK_STATE/$4";;
+    esac;;
+esac
+`), 0700))
+		err := ReviveSource(t.Context(), []int{41, 42}, helper, job, logr.Discard())
+		trace, readErr := os.ReadFile(filepath.Join(dir, "trace"))
+		require.NoError(t, readErr)
+		if fail {
+			require.Error(t, err)
+			require.Equal(t, "restore 41\nrestore 42\n", string(trace))
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, "restore 41\nrestore 42\nunlock 41\nunlock 42\n", string(trace))
+		}
 	}
 }
