@@ -174,6 +174,7 @@ type SnapshotJobSpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.metadata) || !has(self.metadata.labels) || !('nvidia.com/snapshot-job' in self.metadata.labels)",message="metadata.labels must not set controller-owned label nvidia.com/snapshot-job"
 // +kubebuilder:validation:XValidation:rule="!has(self.metadata) || !has(self.metadata.labels) || !('nvidia.com/snapshot-job-uid' in self.metadata.labels)",message="metadata.labels must not set controller-owned label nvidia.com/snapshot-job-uid"
 // +kubebuilder:validation:XValidation:rule="!has(self.containers) || self.containers.all(c, c.name in self.targetContainers)",message="containers must name containers in targetContainers"
+// +kubebuilder:validation:XValidation:rule="!has(self.containers) || self.containers.all(c, !has(c.checkpointReadinessProbe) || !has(c.checkpointReadinessProbe.resumeSource))",message="resumeSource requires a serving Pod referenced directly by a PodSnapshot"
 type PodSnapshotTemplate struct {
 	// Metadata contains labels and annotations copied to the generated
 	// PodSnapshot. SnapshotJob ownership labels are reserved for the controller

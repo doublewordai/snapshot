@@ -232,6 +232,18 @@ func sameContainerMappings(left, right []ContainerMapping) bool {
 	return true
 }
 
+// PrepareCaptureSource installs the private per-container control directory and
+// checkpoint seccomp profile. The serving command and probes remain its own.
+func PrepareCaptureSource(pod *corev1.Pod, target, seccompProfile string) (*corev1.Pod, error) {
+	shaped := pod.DeepCopy()
+	mappings := []ContainerMapping{{Source: target, Destination: target}}
+	err := ensureRestorePodSpec(&shaped.Spec, mappings, Options{SeccompProfile: seccompProfile})
+	if err != nil {
+		return nil, err
+	}
+	return shaped, nil
+}
+
 func ensureRestorePodSpec(spec *corev1.PodSpec, mappings []ContainerMapping, options Options) error {
 	if err := ensureControlVolume(spec); err != nil {
 		return err
