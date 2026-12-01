@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/ai-dynamo/snapshot/api/podcontract"
 )
@@ -26,15 +27,14 @@ func TestCuInterposeInstallerImageInstallsPreloadedFrontendUnderRestrictedSecuri
 	if image == "" {
 		t.Skip("set SNAPSHOT_CUINTERPOSE_TEST_IMAGE to check the built agent image")
 	}
-	template := cuInterposeTemplate()
+	template := &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker"}}}}
 	template.Spec.Containers[0].Command = []string{"/bin/sh", "-eu", "-c", `
 grep -F -- "$SNAPSHOT_TEST_LIBRARY" /proc/$$/maps >/dev/null
 test "$LD_PRELOAD" = "$SNAPSHOT_TEST_LIBRARY"
 printf 'frontend-loaded\n'
 `}
-	installerConfig := testCuInterposeInstaller()
-	installerConfig.Image = image
-	require.NoError(t, ShapeCuInterposeCapture(template, "worker", installerConfig))
+	installerConfig := podcontract.CuInterposeContainerConfiguration{Image: image}
+	require.NoError(t, podcontract.ShapeCuInterposeCapture(template, "worker", installerConfig))
 	installer := template.Spec.InitContainers[0]
 	worker := template.Spec.Containers[0]
 	require.Len(t, installer.VolumeMounts, 1)

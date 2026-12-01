@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package protocol
+package podcontract
 
 import (
 	"testing"
@@ -11,9 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
-
-	"github.com/ai-dynamo/snapshot/api/podcontract"
-	operatortypes "github.com/ai-dynamo/snapshot/operator/internal/types"
 )
 
 func cuInterposeTemplate() *corev1.PodTemplateSpec {
@@ -25,8 +22,11 @@ func cuInterposeTemplate() *corev1.PodTemplateSpec {
 	}
 }
 
-func testCuInterposeInstaller() operatortypes.CuInterposeContainerConfiguration {
-	return operatortypes.CuInterposeContainerConfiguration{Image: "registry.example/snapshot-agent:v1", PullPolicy: corev1.PullNever}
+func testCuInterposeInstaller() CuInterposeContainerConfiguration {
+	return CuInterposeContainerConfiguration{
+		Image:      "registry.example/snapshot-agent:v1",
+		PullPolicy: corev1.PullNever,
+	}
 }
 
 func TestShapeCuInterposeCapture(t *testing.T) {
@@ -46,14 +46,18 @@ func TestShapeCuInterposeCapture(t *testing.T) {
 	require.NoError(t, ShapeCuInterposeCapture(template, "worker", testCuInterposeInstaller()))
 
 	worker := template.Spec.Containers[0]
-	assert.Equal(t, append(podcontract.CuInterposeLauncherPrefix(), before.Spec.Containers[0].Command...), worker.Command)
-	require.NoError(t, podcontract.ValidateCuInterposeLauncher(&worker))
+	assert.Equal(t, append(CuInterposeLauncherPrefix(), before.Spec.Containers[0].Command...), worker.Command)
+	require.NoError(t, ValidateCuInterposeLauncher(&worker))
 	assert.Equal(t, before.Spec.Containers[0].Args, worker.Args)
 	assert.Equal(t, before.Spec.Containers[0].Env, worker.Env)
 	assert.Equal(t, before.Spec.Containers[0].EnvFrom, worker.EnvFrom)
 	assert.Equal(t, before.Spec.Containers[1], template.Spec.Containers[1])
 	assert.Equal(t, before.Spec.ImagePullSecrets, template.Spec.ImagePullSecrets)
-	assert.Equal(t, []corev1.VolumeMount{{Name: cuInterposeVolumeName, MountPath: podcontract.CuInterposeMountPath, ReadOnly: true}}, worker.VolumeMounts)
+	assert.Equal(
+		t,
+		[]corev1.VolumeMount{{Name: cuInterposeVolumeName, MountPath: CuInterposeMountPath, ReadOnly: true}},
+		worker.VolumeMounts,
+	)
 	require.Len(t, template.Spec.Volumes, 1)
 	assert.Equal(t, cuInterposeVolumeName, template.Spec.Volumes[0].Name)
 	assert.NotNil(t, template.Spec.Volumes[0].EmptyDir)
@@ -65,11 +69,11 @@ func TestShapeCuInterposeCapture(t *testing.T) {
 	assert.Equal(t, []string{
 		"--preserve=mode", "--",
 		"/usr/local/lib/snapshot/libcuinterpose.so", "/usr/local/lib/snapshot/libcuinterpose_core.so",
-		"/usr/local/bin/cuinterpose-launch", podcontract.CuInterposeMountPath + "/",
+		"/usr/local/bin/cuinterpose-launch", CuInterposeMountPath + "/",
 	}, installer.Args)
 	assert.Equal(t, []corev1.EnvVar{{Name: "NVIDIA_VISIBLE_DEVICES", Value: "void"}}, installer.Env)
 	assert.Equal(t, []corev1.VolumeMount{{
-		Name: cuInterposeVolumeName, MountPath: podcontract.CuInterposeMountPath, ReadOnly: false,
+		Name: cuInterposeVolumeName, MountPath: CuInterposeMountPath, ReadOnly: false,
 	}}, installer.VolumeMounts)
 	assert.Equal(t, corev1.ResourceList{
 		corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi"),
@@ -89,8 +93,12 @@ func TestShapeCuInterposeCaptureRejectsWithoutMutation(t *testing.T) {
 		want   string
 	}{
 		{"missing target", func(p *corev1.PodTemplateSpec) { p.Spec.Containers[0].Name = "other" }, "not found"},
-		{"missing command", func(p *corev1.PodTemplateSpec) { p.Spec.Containers[0].Command = nil }, "requires container.command"},
-		{"empty command", func(p *corev1.PodTemplateSpec) { p.Spec.Containers[0].Command = []string{""} }, "requires container.command"},
+		{"missing command", func(p *corev1.PodTemplateSpec) {
+			p.Spec.Containers[0].Command = nil
+		}, "requires container.command"},
+		{"empty command", func(p *corev1.PodTemplateSpec) {
+			p.Spec.Containers[0].Command = []string{""}
+		}, "requires container.command"},
 		{"reserved volume", func(p *corev1.PodTemplateSpec) {
 			p.Spec.Volumes = []corev1.Volume{{Name: cuInterposeVolumeName}}
 		}, "volume name"},
@@ -101,16 +109,18 @@ func TestShapeCuInterposeCaptureRejectsWithoutMutation(t *testing.T) {
 			p.Spec.Containers[1].Name = cuInterposeInitContainerName
 		}, "container name"},
 		{"mount path", func(p *corev1.PodTemplateSpec) {
-			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "other", MountPath: podcontract.CuInterposeMountPath + "/"}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "other", MountPath: CuInterposeMountPath + "/"}}
 		}, "conflicts"},
 		{"nested mount path", func(p *corev1.PodTemplateSpec) {
-			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "other", MountPath: podcontract.CuInterposeLibraryPath}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "other", MountPath: CuInterposeLibraryPath}}
 		}, "conflicts"},
 		{"normalized mount path", func(p *corev1.PodTemplateSpec) {
 			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "other", MountPath: "/tmp/x/../snapshot-cuda"}}
 		}, "conflicts"},
 		{"normalized nested mount path", func(p *corev1.PodTemplateSpec) {
-			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "other", MountPath: "/tmp/x/../snapshot-cuda/libcuinterpose.so"}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{
+				Name: "other", MountPath: "/tmp/x/../snapshot-cuda/libcuinterpose.so",
+			}}
 		}, "conflicts"},
 		{"mount name", func(p *corev1.PodTemplateSpec) {
 			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: cuInterposeVolumeName, MountPath: "/other"}}
@@ -136,7 +146,7 @@ func TestShapeCuInterposeCapturePreservesParentMount(t *testing.T) {
 
 	require.NoError(t, ShapeCuInterposeCapture(template, "worker", testCuInterposeInstaller()))
 	assert.Equal(t, append(before.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name: cuInterposeVolumeName, MountPath: podcontract.CuInterposeMountPath, ReadOnly: true,
+		Name: cuInterposeVolumeName, MountPath: CuInterposeMountPath, ReadOnly: true,
 	}), template.Spec.Containers[0].VolumeMounts)
 	require.Len(t, template.Spec.Volumes, 2)
 	assert.Equal(t, before.Spec.Volumes[0], template.Spec.Volumes[0])
