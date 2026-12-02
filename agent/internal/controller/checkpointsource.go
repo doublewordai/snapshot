@@ -44,10 +44,11 @@ func checkpointSourceFromManifest(manifest *types.CheckpointManifest) *snapshotv
 	}
 
 	pod := snapshotv1alpha1.CheckpointSourcePod{
-		Image:       env.Image,
-		ImageDigest: compat.ImageDigest(env.ImageID),
-		Memory:      env.MemoryLimit,
-		CPU:         env.CPULimit,
+		Image:                env.Image,
+		ImageDigest:          compat.ImageDigest(env.ImageID),
+		RuntimeFingerprintV1: env.RuntimeFingerprintV1,
+		Memory:               env.MemoryLimit,
+		CPU:                  env.CPULimit,
 	}
 	if pod != (snapshotv1alpha1.CheckpointSourcePod{}) {
 		source.Pod = &pod

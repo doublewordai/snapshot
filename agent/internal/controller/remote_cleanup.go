@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
+	"syscall"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -64,42 +66,69 @@ func (w *NodeController) cleanupRemoteContent(ctx context.Context, content *snap
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := removeRemoteArtifact(w.config.Storage.BasePath, string(current.UID)); err != nil {
+	bytes, err := removeOwnedArtifact(w.config.Storage.BasePath, string(current.UID))
+	if err != nil {
 		return err
 	}
+	w.log.Info("Removed checkpoint artifact", "content_uid", current.UID, "snapshot", current.Spec.PodSnapshotRef.Name, "exclusive_allocated_bytes", bytes)
 	before := current.DeepCopy()
 	current.Finalizers = slices.DeleteFunc(current.Finalizers, func(value string) bool { return value == finalizer })
 	return w.client.Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
-func removeRemoteArtifact(basePath, uid string) error {
+func removeOwnedArtifact(basePath, uid string) (int64, error) {
 	if _, err := artifact.ResolveContentRoot(basePath, uid); err != nil {
-		return err
+		return 0, err
 	}
 	rootPath, err := artifact.ResolveRoot(basePath)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := artifact.ValidateDirectory(rootPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return 0, nil
 		}
-		return err
+		return 0, err
 	}
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer root.Close()
 	info, err := root.Lstat(uid)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("artifact root is not an ordinary directory")
+		return 0, fmt.Errorf("artifact root is not an ordinary directory")
 	}
-	return root.RemoveAll(uid)
+	// Count allocated data blocks with one link. Shared inodes and sparse
+	// holes cannot be charged as storage reclaimed by deleting this artifact.
+	var bytes int64
+	err = fs.WalkDir(root.FS(), uid, func(_ string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !e.Type().IsRegular() {
+			return nil
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
+			bytes += st.Blocks * 512
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := root.RemoveAll(uid); err != nil {
+		return 0, err
+	}
+	return bytes, nil
 }

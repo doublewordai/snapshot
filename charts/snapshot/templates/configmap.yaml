@@ -109,6 +109,9 @@ data:
       timeoutSeconds: {{ .Values.config.restore.timeoutSeconds }}
       restoreTimeoutSeconds: {{ .Values.config.restore.timeoutSeconds }}
       skipCompatCheck: {{ .Values.config.restore.skipCompatCheck }}
+      {{- with .Values.config.restore.runtimeFingerprintsV1 }}
+      runtimeFingerprintsV1: {{ . | toJson }}
+      {{- end }}
 
     criu:
       binaryPath: {{ .Values.config.criu.binaryPath | quote }}
