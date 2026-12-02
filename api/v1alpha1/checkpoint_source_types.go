@@ -84,6 +84,10 @@ type CheckpointSourceNode struct {
 // CheckpointSourcePod is the container a snapshot was taken from, and what it
 // was given to run in.
 type CheckpointSourcePod struct {
+	// RuntimeFingerprintV1 identifies the verified platform layers and execution config.
+	// +optional
+	RuntimeFingerprintV1 string `json:"runtimeFingerprintV1,omitempty"`
+
 	// Image is the container image reference the checkpoint ran.
 	// +optional
 	Image string `json:"image,omitempty"`

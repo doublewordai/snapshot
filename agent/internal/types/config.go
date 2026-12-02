@@ -9,9 +9,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+
 	"strings"
 	"time"
 
+	"github.com/ai-dynamo/snapshot/api/compat"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 )
 
@@ -246,6 +249,8 @@ const defaultRestoreRetryLimit = 0
 type RestoreSpec struct {
 	// TimeoutSeconds bounds a destination container's restore, across all of its attempts.
 	TimeoutSeconds int `yaml:"timeoutSeconds"`
+	// RuntimeFingerprintsV1 comes from digest-pinned fleet releases. Keys are platform then image digest.
+	RuntimeFingerprintsV1 RuntimeFingerprints `yaml:"runtimeFingerprintsV1,omitempty"`
 
 	// DefaultRetryLimit is how many more attempts a destination container gets after its first
 	// restore attempt fails. Absent is read as defaultRestoreRetryLimit. A restore Pod can override
@@ -264,6 +269,21 @@ func (c *RestoreSpec) ResolveRetryLimit() int {
 		return defaultRestoreRetryLimit
 	}
 	return *c.DefaultRetryLimit
+}
+
+// RuntimeFingerprints maps registry and CRI identities to verified worker runtime fingerprints.
+type RuntimeFingerprints map[string]map[string]string
+
+func (f RuntimeFingerprints) Lookup(imageID string) string {
+	id := compat.ImageDigest(imageID)
+	if id == "" {
+		return ""
+	}
+	fp := f[runtime.GOOS+"/"+runtime.GOARCH][id]
+	if !strings.HasPrefix(fp, "sha256:") || compat.ImageDigest(fp) != fp {
+		return ""
+	}
+	return fp
 }
 
 func (c *RestoreSpec) RestoreTimeout() time.Duration {

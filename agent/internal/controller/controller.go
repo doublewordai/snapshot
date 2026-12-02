@@ -195,6 +195,7 @@ type NodeController struct {
 
 // restoreModeDirect is the pageBroker.restoreMode that reads a checkpoint in place.
 const restoreModeDirect = "direct"
+const expectedContentUIDAnnotation = "snapshot.doubleword.ai/expected-content-uid"
 
 type restoreArtifact struct {
 	SnapshotName        string
@@ -796,7 +797,7 @@ func (w *NodeController) processRestoreQueueItem(ctx context.Context, key client
 	}
 	// A queued name can now refer to a Pod that has no restore work.
 	if !w.restorePodRelevant(pod) {
-	w.reportedReadyRestores.Delete(string(pod.UID))
+		w.reportedReadyRestores.Delete(string(pod.UID))
 		w.restoreCompletions.Delete(pod.UID)
 		return
 	}
@@ -811,7 +812,7 @@ func (w *NodeController) processRestoreQueueItem(ctx context.Context, key client
 			requeue = w.retryRestoreCompletion(ctx, pod, completion) != nil
 			return
 		}
-	w.reportedReadyRestores.Delete(string(pod.UID))
+		w.reportedReadyRestores.Delete(string(pod.UID))
 		w.restoreCompletions.Delete(pod.UID)
 	}
 	if group {
@@ -965,6 +966,37 @@ func (w *NodeController) preflightRestore(ctx context.Context, pod *corev1.Pod) 
 	if err != nil {
 		return nil, err
 	}
+	if w.remote != nil {
+		// Publish the reader on the provider before opening its files. Cleanup
+		// observes this finalizer on the live provider API after content deletion
+		// begins. Re-read the binding after acquisition to order the two paths.
+		protected, err := w.addRestoreFinalizer(ctx, pod)
+		if err != nil {
+			return nil, newRestorePendingError(restoreFinalizerUpdateFailedReason, err.Error())
+		}
+		if !restoreRequestOf(pod).matches(protected) || !hasFinalizer(protected, restorePodFinalizer) {
+			return nil, newRestorePendingError(restoreFinalizerUpdateFailedReason, "restore request changed while acquiring protection")
+		}
+		current, err := w.getPodSnapshotContentFromSnapshot(ctx, pod, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if current.UID != content.UID {
+			return nil, fmt.Errorf("restore content identity changed")
+		}
+		if err := validatePodSnapshotContentForRestore(current); err != nil {
+			return nil, err
+		}
+		if pod.Annotations[expectedContentUIDAnnotation] != "" && current.Status.LastRestorePodUID != pod.UID {
+			before := current.DeepCopy()
+			current.Status.LastRestorePodUID = pod.UID
+			// Content deletion and reader acquisition are ordered by the same
+			// resource version; the Pod finalizer protects all concurrent readers.
+			if err := w.client.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+				return nil, newRestorePendingError("ContentAcquisitionPending", err.Error())
+			}
+		}
+	}
 	artifact, err := w.artifacts.resolveRestoreArtifact(ctx, fmt.Sprintf("%s/%s", pod.Namespace, pod.Name), target, content)
 	if err != nil {
 		return nil, err
@@ -1056,6 +1088,9 @@ func (w *NodeController) getPodSnapshotContentFromSnapshot(ctx context.Context, 
 		}
 		w.log.Error(err, "Failed to read PodSnapshotContent during restore preflight", "snapshot", client.ObjectKeyFromObject(snapshot).String(), "content", contentName)
 		return nil, newRestorePendingError("ContentPending", fmt.Sprintf("Unable to read bound PodSnapshotContent %s; retrying", contentName))
+	}
+	if expected := pod.Annotations[expectedContentUIDAnnotation]; expected != "" && expected != string(content.UID) {
+		return nil, fmt.Errorf("restore content UID changed after selection")
 	}
 	// status.boundPodSnapshots of the content decides who can restore from it.
 	// The status of the PodSnapshot, which names the content, is not proof.
@@ -1760,6 +1795,7 @@ func (op *restoreOperation) executeRestore(ctx context.Context) (executor.Restor
 		ArtifactContainerName:       op.artifact.SourceContainerName,
 		DestinationContainerName:    op.destination,
 		SkipCompatCheck:             op.skipCompatCheck,
+		RuntimeFingerprintsV1:       w.config.Restore.RuntimeFingerprintsV1,
 		WithoutProxy:                w.withoutProxy,
 		Clientset:                   w.clientset,
 		CustomStorageAvailable:      w.config.CustomStorageAvailable,
@@ -1955,17 +1991,18 @@ func (w *NodeController) removeRestoreFinalizerWithEvent(ctx context.Context, po
 
 // standaloneRestoreRequest identifies the restore that produced a verdict.
 type standaloneRestoreRequest struct {
-	uid               ktypes.UID
-	snapshot, mapping string
-	skipCompatibility bool
+	uid                                   ktypes.UID
+	snapshot, mapping, expectedContentUID string
+	skipCompatibility                     bool
 }
 
 func restoreRequestOf(pod *corev1.Pod) standaloneRestoreRequest {
 	return standaloneRestoreRequest{
-		uid:               pod.UID,
-		snapshot:          pod.Annotations[podcontract.RestoreFromAnnotation],
-		mapping:           pod.Annotations[podcontract.RestoreContainerMapAnnotation],
-		skipCompatibility: podcontract.SkipCompatCheckFromAnnotations(pod.Annotations),
+		uid:                pod.UID,
+		snapshot:           pod.Annotations[podcontract.RestoreFromAnnotation],
+		mapping:            pod.Annotations[podcontract.RestoreContainerMapAnnotation],
+		expectedContentUID: pod.Annotations[expectedContentUIDAnnotation],
+		skipCompatibility:  podcontract.SkipCompatCheckFromAnnotations(pod.Annotations),
 	}
 }
 

@@ -46,10 +46,11 @@ type Environment struct {
 	// /proc/cpuinfo flags. Only the instruction-set ones are compared.
 	CPUFeatures []string
 
-	Image       string
-	ImageID     string
-	CPULimit    string
-	MemoryLimit string
+	Image                string
+	ImageID              string
+	RuntimeFingerprintV1 string
+	CPULimit             string
+	MemoryLimit          string
 
 	DriverVersion string
 	GPUDevices    []GPUDevice
