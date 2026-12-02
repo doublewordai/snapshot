@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -131,7 +132,7 @@ func TestInspectCompatibilityChecksMappedGPUMountAndOrdinaryMounts(t *testing.T)
 		if aliases["/dev/nvidia0"] != "/dev/nvidia1" {
 			t.Fatalf("restore plan = %v", aliases)
 		}
-		return inspectCompatibility(testr.New(t), manifest, target, aliases, root, "", false)
+		return inspectCompatibility(testr.New(t), manifest, target, aliases, root, "", nil, false)
 	}
 	if err := check(); err != nil {
 		t.Fatalf("validated destination alias refused: %v", err)
@@ -160,7 +161,7 @@ func TestGPUMappingLeavesCountPolicyToInspectGate(t *testing.T) {
 	if err != nil || deviceMap != "" || len(aliases) != 0 {
 		t.Fatalf("mapping preparation = %q, %v, %v", deviceMap, aliases, err)
 	}
-	err = inspectCompatibility(testr.New(t), manifest, target, aliases, t.TempDir(), "", false)
+	err = inspectCompatibility(testr.New(t), manifest, target, aliases, t.TempDir(), "", nil, false)
 	var incompatible *compat.IncompatibleError
 	if !errors.As(err, &incompatible) || incompatible.Gate != compat.GateInspect {
 		t.Fatalf("expected registered inspect refusal, got %v", err)
@@ -187,7 +188,7 @@ func TestInspectCompatibilityManagedCuInterposeMount(t *testing.T) {
 				manifest.CuInterpose = testCuInterposeIdentity()
 			}
 			manifest.CRIUDump.ExtMnt = map[string]string{tc.mount: tc.mount}
-			err := inspectCompatibility(testr.New(t), manifest, compat.GPUInfo{}, nil, t.TempDir(), "", false)
+			err := inspectCompatibility(testr.New(t), manifest, compat.GPUInfo{}, nil, t.TempDir(), "", nil, false)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("inspectCompatibility() = %v, wantError %v", err, tc.wantError)
 			}
@@ -353,11 +354,23 @@ func TestInspectRestoreComparesRuntimeImageID(t *testing.T) {
 		name            string
 		sourceID        string
 		targetID        string
+		fingerprint     string
+		mapping         types.RuntimeFingerprints
 		targetError     error
 		skipCompatCheck bool
 		want            []compat.Mismatch
 		wantNoLookup    bool
 	}{
+		{name: "rebuilt with verified identical runtime", sourceID: captured, targetID: rebuilt, fingerprint: captured,
+			mapping: types.RuntimeFingerprints{goruntime.GOOS + "/" + goruntime.GOARCH: {captured: captured, rebuilt: captured}}},
+		{name: "unverified source cannot claim another fingerprint", sourceID: captured, targetID: rebuilt, fingerprint: rebuilt,
+			mapping: types.RuntimeFingerprints{goruntime.GOOS + "/" + goruntime.GOARCH: {captured: captured, rebuilt: rebuilt}},
+			want:    []compat.Mismatch{{Check: compat.CheckImageDigest, Source: captured, Target: rebuilt}}},
+		{name: "updated runtime library", sourceID: captured, targetID: rebuilt, fingerprint: captured,
+			mapping: types.RuntimeFingerprints{goruntime.GOOS + "/" + goruntime.GOARCH: {captured: captured, rebuilt: rebuilt}},
+			want:    []compat.Mismatch{{Check: compat.CheckImageDigest, Source: captured, Target: rebuilt}}},
+		{name: "verified capture requires a destination image ID", sourceID: captured, fingerprint: captured,
+			want: []compat.Mismatch{{Check: compat.CheckImageDigest, Source: captured, Target: ""}}},
 		{
 			name:     "same runtime content",
 			sourceID: captured,
@@ -402,6 +415,7 @@ func TestInspectRestoreComparesRuntimeImageID(t *testing.T) {
 				types.HostManifest{},
 			)
 			manifest.K8s.ImageID = tc.sourceID
+			manifest.K8s.RuntimeFingerprintV1 = tc.fingerprint
 			rt := &restoreFakeRuntime{imageID: tc.targetID, imageIDError: tc.targetError}
 
 			_, _, err := inspectRestore(
@@ -416,6 +430,7 @@ func TestInspectRestoreComparesRuntimeImageID(t *testing.T) {
 					ArtifactContainerName:    "main",
 					DestinationContainerName: "main",
 					SkipCompatCheck:          tc.skipCompatCheck,
+					RuntimeFingerprintsV1:    tc.mapping,
 				},
 				manifest,
 			)

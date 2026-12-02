@@ -705,6 +705,7 @@ func configureCheckpoint(
 	}
 	podEnvironment := req.Pod
 	podEnvironment.ImageID = state.ImageID
+	podEnvironment.RuntimeFingerprintV1 = cfg.Restore.RuntimeFingerprintsV1.Lookup(state.ImageID)
 	overlay := cfg.Overlay
 	// GNU tar already skips sockets. The pattern keeps coordinator endpoints out of
 	// the rootfs diff regardless.

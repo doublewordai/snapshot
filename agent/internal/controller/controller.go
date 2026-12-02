@@ -137,6 +137,7 @@ type NodeController struct {
 
 // restoreModeDirect is the pageBroker.restoreMode that reads a checkpoint in place.
 const restoreModeDirect = "direct"
+const expectedContentUIDAnnotation = "snapshot.doubleword.ai/expected-content-uid"
 
 type restoreArtifact struct {
 	SnapshotName        string
@@ -714,6 +715,33 @@ func (w *NodeController) preflightRestore(ctx context.Context, pod *corev1.Pod) 
 	if err != nil {
 		return nil, err
 	}
+	if w.remote != nil {
+		// Publish the reader on the provider before opening its files. Cleanup
+		// observes this finalizer on the live provider API after content deletion
+		// begins. Re-read the binding after acquisition to order the two paths.
+		if err := w.addRestoreFinalizer(ctx, pod); err != nil {
+			return nil, newRestorePendingError(restoreFinalizerUpdateFailedReason, err.Error())
+		}
+		current, err := w.getPodSnapshotContentFromSnapshot(ctx, pod, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		if current.UID != content.UID {
+			return nil, fmt.Errorf("restore content identity changed")
+		}
+		if err := validatePodSnapshotContentForRestore(current); err != nil {
+			return nil, err
+		}
+		if pod.Annotations[expectedContentUIDAnnotation] != "" && current.Status.LastRestorePodUID != pod.UID {
+			before := current.DeepCopy()
+			current.Status.LastRestorePodUID = pod.UID
+			// Content deletion and reader acquisition are ordered by the same
+			// resource version; the Pod finalizer protects all concurrent readers.
+			if err := w.client.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+				return nil, newRestorePendingError("ContentAcquisitionPending", err.Error())
+			}
+		}
+	}
 	artifact, err := w.resolveRestoreArtifact(fmt.Sprintf("%s/%s", pod.Namespace, pod.Name), target, content)
 	if err != nil {
 		return nil, err
@@ -799,6 +827,9 @@ func (w *NodeController) getPodSnapshotContentFromSnapshot(ctx context.Context, 
 		}
 		w.log.Error(err, "Failed to read PodSnapshotContent during restore preflight", "snapshot", client.ObjectKeyFromObject(snapshot).String(), "content", contentName)
 		return nil, newRestorePendingError("ContentPending", fmt.Sprintf("Unable to read bound PodSnapshotContent %s; retrying", contentName))
+	}
+	if expected := pod.Annotations[expectedContentUIDAnnotation]; expected != "" && expected != string(content.UID) {
+		return nil, fmt.Errorf("restore content UID changed after selection")
 	}
 	ref := content.Spec.PodSnapshotRef
 	if ref.Namespace != snapshot.Namespace || ref.Name != snapshot.Name || ref.UID == "" || ref.UID != snapshot.UID {
@@ -1447,6 +1478,7 @@ func (op *restoreOperation) executeRestore(ctx context.Context) (executor.Restor
 		ArtifactContainerName:       op.artifact.SourceContainerName,
 		DestinationContainerName:    op.destination,
 		SkipCompatCheck:             op.skipCompatCheck,
+		RuntimeFingerprintsV1:       w.config.Restore.RuntimeFingerprintsV1,
 		WithoutProxy:                w.withoutProxy,
 		Clientset:                   w.clientset,
 		CustomStorageAvailable:      w.config.CustomStorageAvailable,

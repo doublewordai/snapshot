@@ -392,6 +392,8 @@ config:
     # restore can opt out with the nvidia.com/snapshot-skip-compat-check
     # annotation on the restore pod.
     skipCompatCheck: false
+    # Generated per-platform digest mapping from the trusted worker release.
+    runtimeFingerprintsV1: {}
 
   criu:
     # Path to the criu binary
