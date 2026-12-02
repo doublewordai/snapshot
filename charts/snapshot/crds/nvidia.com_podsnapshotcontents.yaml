@@ -447,6 +447,11 @@ spec:
                   - type
                   type: object
                 type: array
+              lastRestorePodUID:
+                description: |-
+                  LastRestorePodUID records the last reader to acquire this content before
+                  opening its files. Concurrent readers retain their own Pod finalizers.
+                type: string
               source:
                 description: |-
                   Source publishes where the snapshot was taken, written when the content
@@ -525,6 +530,10 @@ spec:
                       memory:
                         description: Memory is the container's memory limit, absent
                           if it had none.
+                        type: string
+                      runtimeFingerprintV1:
+                        description: RuntimeFingerprintV1 identifies the verified
+                          platform layers and execution config.
                         type: string
                     type: object
                 type: object

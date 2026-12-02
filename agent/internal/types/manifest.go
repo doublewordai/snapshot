@@ -136,10 +136,11 @@ type SourcePodManifest struct {
 	StdioFDs []string `yaml:"stdioFDs,omitempty"`
 
 	// ImageID is CRI ContainerStatus.image_id, not kubelet's image_ref alias.
-	Image       string `yaml:"image,omitempty"`
-	ImageID     string `yaml:"imageId,omitempty"`
-	CPULimit    string `yaml:"cpuLimit,omitempty"`
-	MemoryLimit string `yaml:"memoryLimit,omitempty"`
+	Image                string `yaml:"image,omitempty"`
+	ImageID              string `yaml:"imageId,omitempty"`
+	RuntimeFingerprintV1 string `yaml:"runtimeFingerprintV1,omitempty"`
+	CPULimit             string `yaml:"cpuLimit,omitempty"`
+	MemoryLimit          string `yaml:"memoryLimit,omitempty"`
 }
 
 func NewSourcePodManifest(containerID string, pid int, sourceNode, podName, podNamespace, podIP string, stdioFDs []string) SourcePodManifest {
@@ -325,16 +326,17 @@ func validateArtifactManifest(artifact ArtifactManifest) error {
 func (m *CheckpointManifest) CompatEnvironment() compat.Environment {
 	gpus := m.gpuInfo()
 	return compat.Environment{
-		KernelVersion:      m.Host.KernelVersion,
-		CPUArch:            m.Host.CPUArch,
-		CPUFeatures:        m.Host.CPUFeatures,
-		Image:              m.K8s.Image,
-		ImageID:            m.K8s.ImageID,
-		CPULimit:           m.K8s.CPULimit,
-		MemoryLimit:        m.K8s.MemoryLimit,
-		DriverVersion:      gpus.DriverVersion,
-		GPUDevices:         gpus.Devices,
-		ExternalizedMounts: m.externalizedMounts(),
+		KernelVersion:        m.Host.KernelVersion,
+		CPUArch:              m.Host.CPUArch,
+		CPUFeatures:          m.Host.CPUFeatures,
+		Image:                m.K8s.Image,
+		ImageID:              m.K8s.ImageID,
+		RuntimeFingerprintV1: m.K8s.RuntimeFingerprintV1,
+		CPULimit:             m.K8s.CPULimit,
+		MemoryLimit:          m.K8s.MemoryLimit,
+		DriverVersion:        gpus.DriverVersion,
+		GPUDevices:           gpus.Devices,
+		ExternalizedMounts:   m.externalizedMounts(),
 	}
 }
 
@@ -344,6 +346,7 @@ func (m *CheckpointManifest) CompatEnvironment() compat.Environment {
 func (m SourcePodManifest) WithPodEnvironment(env compat.Environment) SourcePodManifest {
 	m.Image = env.Image
 	m.ImageID = env.ImageID
+	m.RuntimeFingerprintV1 = env.RuntimeFingerprintV1
 	m.CPULimit = env.CPULimit
 	m.MemoryLimit = env.MemoryLimit
 	return m

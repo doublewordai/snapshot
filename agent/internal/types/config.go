@@ -9,9 +9,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+
 	"strings"
 	"time"
 
+	"github.com/ai-dynamo/snapshot/api/compat"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 )
 
@@ -212,12 +215,29 @@ func (c *CheckpointSpec) Validate() error {
 
 // RestoreSpec holds settings for the CRIU restore process.
 type RestoreSpec struct {
-	TimeoutSeconds int `yaml:"timeoutSeconds"`
+	// RuntimeFingerprintsV1 comes from digest-pinned fleet releases. Keys are platform then image digest.
+	RuntimeFingerprintsV1 RuntimeFingerprints `yaml:"runtimeFingerprintsV1,omitempty"`
+	TimeoutSeconds        int                 `yaml:"timeoutSeconds"`
 
 	// SkipCompatCheck turns the restore compatibility gate off for every
 	// restore this agent handles. It is the per-node escape hatch, for a
 	// cluster admin who would otherwise be stuck annotating pods one by one.
 	SkipCompatCheck bool `yaml:"skipCompatCheck"`
+}
+
+// RuntimeFingerprints maps registry and CRI identities to verified worker runtime fingerprints.
+type RuntimeFingerprints map[string]map[string]string
+
+func (f RuntimeFingerprints) Lookup(imageID string) string {
+	id := compat.ImageDigest(imageID)
+	if id == "" {
+		return ""
+	}
+	fp := f[runtime.GOOS+"/"+runtime.GOARCH][id]
+	if !strings.HasPrefix(fp, "sha256:") || compat.ImageDigest(fp) != fp {
+		return ""
+	}
+	return fp
 }
 
 func (c *RestoreSpec) RestoreTimeout() time.Duration {
