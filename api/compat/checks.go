@@ -121,7 +121,14 @@ var imageDigestCheck = check{
 	name: CheckImageDigest,
 	gate: GateInspect,
 	compare: func(source, target Environment) []Mismatch {
-		return mustMatch(ImageDigest(source.ImageID), ImageDigest(target.ImageID))
+		src, dst := ImageDigest(source.ImageID), ImageDigest(target.ImageID)
+		if source.RuntimeFingerprintV1 != "" {
+			if src != "" && dst != "" && (src == dst || source.RuntimeFingerprintV1 == target.RuntimeFingerprintV1) {
+				return nil
+			}
+			return []Mismatch{{Source: source.ImageID, Target: target.ImageID}}
+		}
+		return mustMatch(src, dst)
 	},
 }
 

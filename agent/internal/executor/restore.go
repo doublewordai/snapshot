@@ -140,7 +140,8 @@ type RestoreRequest struct {
 	FromNodeCache bool
 
 	// Decided by the caller, so both gates reach the same answer.
-	SkipCompatCheck bool
+	SkipCompatCheck       bool
+	RuntimeFingerprintsV1 types.RuntimeFingerprints
 	// WithoutProxy restores into a container whose PID 1 is its own command,
 	// on a node without the restore proxy. Otherwise PID 1 must be the proxy.
 	WithoutProxy bool
@@ -711,7 +712,7 @@ func inspectRestore(
 	}
 	deviceMapDuration := time.Since(deviceMapStart)
 
-	if err := inspectCompatibility(log, manifest, targetGPUs, gpuMountAliases, targetRoot, targetImageID, req.SkipCompatCheck); err != nil {
+	if err := inspectCompatibility(log, manifest, targetGPUs, gpuMountAliases, targetRoot, targetImageID, req.RuntimeFingerprintsV1, req.SkipCompatCheck); err != nil {
 		return nil, 0, err
 	}
 	// Even when policy checks are skipped, CUDA requires one target per source.

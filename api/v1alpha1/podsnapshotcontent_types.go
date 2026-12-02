@@ -103,6 +103,11 @@ type PodSnapshotContentSource struct {
 
 // PodSnapshotContentStatus defines the observed state of PodSnapshotContent.
 type PodSnapshotContentStatus struct {
+	// LastRestorePodUID records the last reader to acquire this content before
+	// opening its files. Concurrent readers retain their own Pod finalizers.
+	// +optional
+	LastRestorePodUID types.UID `json:"lastRestorePodUID,omitempty"`
+
 	// Conditions reflect the latest observations of the PodSnapshotContent's state.
 	// Standard types are Ready and Failed.
 	// +optional

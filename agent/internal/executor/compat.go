@@ -88,6 +88,7 @@ func inspectCompatibility(
 	gpuMountAliases map[string]string,
 	targetRoot string,
 	targetImageID string,
+	fingerprints types.RuntimeFingerprints,
 	skipCompatCheck bool,
 ) error {
 	if skipCompatCheck {
@@ -108,6 +109,9 @@ func inspectCompatibility(
 		DriverVersion:      targetGPUs.DriverVersion,
 		GPUDevices:         targetGPUs.Devices,
 		ExistingMountPaths: existingMountPaths(targetRoot, sourceEnv.ExternalizedMounts, gpuMountAliases),
+	}
+	if sourceEnv.RuntimeFingerprintV1 != "" && fingerprints.Lookup(sourceEnv.ImageID) == sourceEnv.RuntimeFingerprintV1 {
+		targetEnv.RuntimeFingerprintV1 = fingerprints.Lookup(targetImageID)
 	}
 	mismatches := compat.Compare(compat.GateInspect, sourceEnv, targetEnv)
 	if len(mismatches) == 0 {
