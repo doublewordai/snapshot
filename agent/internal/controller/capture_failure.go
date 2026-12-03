@@ -18,11 +18,12 @@ import (
 // up, fixing a request the broker refuses, and a capture whose staged data is
 // already gone.
 const (
-	reasonCheckpointFailed   = "CheckpointFailed"
-	reasonCheckpointTimeout  = "CheckpointTimeout"
-	reasonStagingUnavailable = "StagingUnavailable"
-	reasonStagedDataLost     = "StagedDataLost"
-	reasonBrokerRejected     = "BrokerRejected"
+	reasonSourceAlreadyServing = "SourceAlreadyServing"
+	reasonCheckpointFailed     = "CheckpointFailed"
+	reasonCheckpointTimeout    = "CheckpointTimeout"
+	reasonStagingUnavailable   = "StagingUnavailable"
+	reasonStagedDataLost       = "StagedDataLost"
+	reasonBrokerRejected       = "BrokerRejected"
 	// reasonInvalidCheckpointReadinessProbe fails a work order before the
 	// dump: its probe can never run, such as an HTTP probe on a port name the
 	// container doesn't have.
@@ -68,6 +69,9 @@ func classifyCaptureFailure(err error) captureFailure {
 		// without a new request. The attempt stops before the dump, so a retry
 		// is safe and spends the same budget as any other.
 		return captureFailure{reason: snapshotstore.ReasonStoreUnavailable, retryable: true}
+	}
+	if errors.Is(cause, executor.ErrSourceOfferWithdrawn) {
+		return captureFailure{reason: reasonSourceAlreadyServing}
 	}
 	if errors.Is(cause, context.DeadlineExceeded) {
 		return captureFailure{reason: reasonCheckpointTimeout}

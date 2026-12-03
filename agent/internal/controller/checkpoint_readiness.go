@@ -42,10 +42,11 @@ type checkpointGate struct {
 
 // checkpointReadiness owns readiness probes for both capture paths.
 type checkpointReadiness struct {
-	writeRequest    func(context.Context, string, string, string, []byte) error
-	checkpointGates *sync.Map
-	clientset       kubernetes.Interface
-	status          contentStatus
+	podControlSentinelExistsFn func(string, string, ...string) (bool, error)
+	writeRequest               func(context.Context, string, string, string, []byte) error
+	checkpointGates            *sync.Map
+	clientset                  kubernetes.Interface
+	status                     contentStatus
 }
 
 // getCheckpointGate returns the work order's gate, building it on the first
@@ -106,10 +107,7 @@ func (w checkpointReadiness) newCheckpointGate(probe *snapshotv1alpha1.Checkpoin
 	switch {
 	case probe.ResumeSource:
 		gate.handler = &servingSourceProbe{
-			FileProbe: lifecyclehooks.FileProbe{
-				Exec: exec,
-				Path: podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFile,
-			},
+			exists:       w.podControlSentinelExistsFn,
 			contentUID:   contentUID,
 			writeRequest: w.writeRequest,
 		}
@@ -127,22 +125,23 @@ func (w checkpointReadiness) newCheckpointGate(probe *snapshotv1alpha1.Checkpoin
 // Tell the engine during warm-up. It still owns the decision to quiesce and
 // the executor must claim its offer before touching the source.
 type servingSourceProbe struct {
-	lifecyclehooks.FileProbe
+	exists       func(string, string, ...string) (bool, error)
 	contentUID   string
 	writeRequest func(context.Context, string, string, string, []byte) error
 	requested    bool
 }
 
-func (p *servingSourceProbe) Probe(ctx context.Context, pod *corev1.Pod, status *corev1.ContainerStatus, timeout time.Duration) error {
+func (*servingSourceProbe) Check(*corev1.Pod, string) error { return nil }
+
+func (p *servingSourceProbe) Probe(ctx context.Context, pod *corev1.Pod, status *corev1.ContainerStatus, _ time.Duration) error {
 	if !p.requested {
 		if err := p.writeRequest(ctx, string(pod.UID), status.Name, podcontract.SourceRequestFile, []byte(p.contentUID)); err != nil {
 			return err
 		}
 		p.requested = true
 	}
-	path := podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFor(p.contentUID)
-	// Older workers offer to any owner of the Pod. Poll both paths in one exec.
-	exists, err := lifecyclehooks.FileExists(ctx, p.Exec, status.ContainerID, path, timeout, p.Path)
+	// Older workers offer to any owner of the Pod.
+	exists, err := p.exists(string(pod.UID), status.Name, podcontract.SourceOfferFor(p.contentUID), podcontract.SourceOfferFile)
 	if err == nil && !exists {
 		return errors.New("the worker has not offered its checkpoint")
 	}
