@@ -60,22 +60,23 @@ import (
 // snapshot execution for checkpoint and restore requests. Both paths are workqueue
 // driven, with typed reads/writes via an uncached controller-runtime client.
 type NodeController struct {
-	config                    *types.AgentConfig
-	clientset                 kubernetes.Interface
-	client                    client.Client
-	localClient               client.Client
-	remote                    *remoteControlPlane
-	dynClient                 dynamic.Interface
-	runtime                   snapshotruntime.Runtime
-	injector                  executor.RestoreMounter
-	log                       logr.Logger
-	checkpointFn              func(ctx context.Context, params CheckpointParams) (*pagebroker.PublishedArtifact, error)
-	fetchManifestFn           func(ctx context.Context, artifact *pagebroker.PublishedArtifact) (*types.CheckpointManifest, error)
-	restoreFn                 func(context.Context, snapshotruntime.Runtime, logr.Logger, executor.RestoreRequest, executor.RestoreMounter) (executor.RestoreResult, error)
-	writeControlSentinelFn    func(int, string, []byte) error
-	writePodControlSentinelFn func(string, string, string, []byte) error
-	controlSentinelExistsFn   func(int, string) (bool, error)
-	sendSignalFn              func(logr.Logger, int, syscall.Signal, string) error
+	config                     *types.AgentConfig
+	clientset                  kubernetes.Interface
+	client                     client.Client
+	localClient                client.Client
+	remote                     *remoteControlPlane
+	dynClient                  dynamic.Interface
+	runtime                    snapshotruntime.Runtime
+	injector                   executor.RestoreMounter
+	log                        logr.Logger
+	checkpointFn               func(ctx context.Context, params CheckpointParams) (*pagebroker.PublishedArtifact, error)
+	fetchManifestFn            func(ctx context.Context, artifact *pagebroker.PublishedArtifact) (*types.CheckpointManifest, error)
+	restoreFn                  func(context.Context, snapshotruntime.Runtime, logr.Logger, executor.RestoreRequest, executor.RestoreMounter) (executor.RestoreResult, error)
+	writeControlSentinelFn     func(int, string, []byte) error
+	writePodControlSentinelFn  func(string, string, string, []byte) error
+	podControlSentinelExistsFn func(string, string, ...string) (bool, error)
+	controlSentinelExistsFn    func(int, string) (bool, error)
+	sendSignalFn               func(logr.Logger, int, syscall.Signal, string) error
 	// hostProcPath is where the agent reads the node's processes; tests point it elsewhere.
 	hostProcPath string
 	// nodeCacheBasePath is where node cache copies are read. Empty when off.
@@ -346,6 +347,9 @@ func newDefaultController(
 		writeControlSentinelFn: snapshotruntime.WriteControlSentinel,
 		writePodControlSentinelFn: func(podUID, containerName, name string, contents []byte) error {
 			return snapshotruntime.WritePodControlSentinel(cfg.KubeletRootDir, podUID, containerName, name, contents)
+		},
+		podControlSentinelExistsFn: func(podUID, container string, names ...string) (bool, error) {
+			return snapshotruntime.PodControlSentinelExists(cfg.KubeletRootDir, podUID, container, names...)
 		},
 		controlSentinelExistsFn: snapshotruntime.ControlSentinelExists,
 		sendSignalFn:            snapshotruntime.SendSignalToPID,

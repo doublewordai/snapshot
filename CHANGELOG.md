@@ -228,6 +228,11 @@ commit-level history for each release is on its
 
 ### Fixed
 
+- The agent checks for a serving worker's checkpoint offer on the node during
+  warm-up. If the worker withdraws before the agent claims it, the work order
+  reports `SourceAlreadyServing`. If CRIU or filesystem capture fails after
+  GPU capture, the agent can return the worker to service once it verifies
+  recovery. The failed checkpoint remains unavailable for restore.
 - Serving-worker checkpoints on filesystem stores write directly to the store
   and check available space before requesting capture. Staged captures reserve
   their budget before suspension. See [Configure Storage](docs/operate/configure-storage.md#size-the-staging-volume).
