@@ -1041,11 +1041,15 @@ func TestSourceClaimAndWithdrawalHaveOneWinner(t *testing.T) {
 	dir, err := os.Open(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, dir.Close()) })
-	for range 32 {
-		require.NoError(t, os.WriteFile(filepath.Join(dir.Name(), podcontract.SourceOfferFile), []byte("engine"), 0600))
+	for i := range 32 {
+		offer := podcontract.SourceOfferFor("this-content")
+		if i%2 == 0 {
+			offer = podcontract.SourceOfferFile
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir.Name(), offer), []byte("engine"), 0600))
 		claimed := make(chan error, 1)
-		go func() { claimed <- renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceClaimFile) }()
-		withdrawn := renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceDeclinedFile)
+		go func() { claimed <- claimSourceOffer(dir, "this-content") }()
+		withdrawn := renameSourceSignal(dir, offer, podcontract.SourceDeclinedFile)
 		claim := <-claimed
 		winner := podcontract.SourceDeclinedFile
 		if claim == nil {
@@ -1061,6 +1065,16 @@ func TestSourceClaimAndWithdrawalHaveOneWinner(t *testing.T) {
 		require.Equal(t, "engine", string(b))
 		require.NoError(t, os.Remove(filepath.Join(dir.Name(), winner)))
 	}
+}
+
+func TestSourceOfferBelongsToOneWorkOrder(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, dir.Close()) })
+	offer := podcontract.SourceOfferFor("selected")
+	require.NoError(t, os.WriteFile(filepath.Join(dir.Name(), offer), []byte("engine"), 0600))
+	require.ErrorIs(t, claimSourceOffer(dir, "replacement"), unix.ENOENT)
+	require.NoError(t, claimSourceOffer(dir, "selected"))
 }
 
 func TestFailedSharedSourceRestartsWithoutContinue(t *testing.T) {
