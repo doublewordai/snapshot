@@ -66,6 +66,7 @@ const (
 	SourceDeadlineFile = "source-deadline"
 	SourceFailedFile   = "source-failed"
 	SourceOfferFile    = "source-offer"
+	SourceRequestFile  = "source-request"
 	SourceClaimFile    = "source-claimed"
 	SourceContinueFile = "source-continue"
 
@@ -121,16 +122,21 @@ const (
 	RestoreProxyPath = SnapshotControlMountPath + "/" + RestoreProxyBinaryName
 )
 
+// SourceOfferFor returns the offer only this work order may claim. The UID
+// comes from the content object and is validated as an artifact path element.
+func SourceOfferFor(contentUID string) string { return SourceOfferFile + "." + contentUID }
+
 // IsReservedControlFile reports whether name is a file that Snapshot or its
 // helpers write in the snapshot-control volume. A workload's post-restore file
 // action must not name one: writing it would act as Snapshot's own signal.
 func IsReservedControlFile(name string) bool {
 	switch name {
 	case RestoreCompleteFile, RestoreFailedFile, RestoreProxyBinaryName, CUDAJobFileName,
-		SourceOfferFile, SourceClaimFile, SourceContinueFile, SourceDeadlineFile, SourceFailedFile, SourceDeclinedFile:
+		SourceRequestFile, SourceOfferFile, SourceClaimFile, SourceContinueFile,
+		SourceDeadlineFile, SourceFailedFile, SourceDeclinedFile:
 		return true
 	}
-	return false
+	return strings.HasPrefix(name, SourceOfferFile+".")
 }
 
 // Exit codes reserved by the restore proxy. Every other code is the restored
