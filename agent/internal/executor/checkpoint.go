@@ -340,7 +340,7 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 			// A replaced container cannot make an offer for the old one.
 			return nil, fmt.Errorf("source container changed before capture (pid %d, expected %d)", pid, state.PID)
 		}
-		if err := renameSourceSignal(sourceDir, podcontract.SourceOfferFile, podcontract.SourceClaimFile); err != nil {
+		if err := claimSourceOffer(sourceDir, req.ContentUID); err != nil {
 			return nil, fmt.Errorf("claim source checkpoint offer: %w", err)
 		}
 		criuOpts.LeaveRunning = proto.Bool(true)
@@ -477,6 +477,16 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 }
 
 const sourceHandbackTimeout = 2 * time.Minute
+
+func claimSourceOffer(dir *os.File, contentUID string) error {
+	err := renameSourceSignal(dir, podcontract.SourceOfferFor(contentUID), podcontract.SourceClaimFile)
+	if errors.Is(err, unix.ENOENT) {
+		// Legacy workers offer to any owner of the Pod. A worker using the
+		// scoped protocol never creates that entry, even after withdrawal.
+		return renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceClaimFile)
+	}
+	return err
+}
 
 func renameSourceSignal(dir *os.File, from, to string) error {
 	fd := int(dir.Fd())

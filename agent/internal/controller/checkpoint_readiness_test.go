@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 )
 
@@ -38,6 +39,7 @@ type probeHarness struct {
 	requeues      []time.Duration
 	fileContainer string
 	filePath      string
+	filePaths     []string
 	fileTO        time.Duration
 	httpURL       string
 	httpTO        time.Duration
@@ -53,6 +55,7 @@ func (h *probeHarness) ExecSync(_ context.Context, containerID string, cmd []str
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.fileContainer, h.filePath, h.fileTO = containerID, cmd[len(cmd)-1], timeout
+	h.filePaths = cmd[4:] // shell -c script sh paths...
 	return nil, nil, h.next()
 }
 
@@ -165,6 +168,35 @@ func fileProbeSpec(path string, period, threshold, delay int32) snapshotv1alpha1
 }
 
 var errNotYet = errors.New("not yet")
+
+func TestServingSourceRequestsCaptureDuringWarmup(t *testing.T) {
+	h := newProbeHarness(t, snapshotv1alpha1.CheckpointReadinessProbe{
+		CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
+		PeriodSeconds:                   1,
+	}, nil)
+	writes := 0
+	h.w.writePodControlSentinelFn = func(podUID, container, name string, contents []byte) error {
+		writes++
+		require.Equal(t, string(h.content.Spec.Source.PodRef.UID), podUID)
+		require.Equal(t, "main", container)
+		require.Equal(t, podcontract.SourceRequestFile, name)
+		require.Equal(t, string(h.content.UID), string(contents))
+		return nil
+	}
+	h.results = []error{exitStatus(10), nil}
+	h.reconcile()
+	require.False(t, h.fc.wasCalled(), "requesting capture cannot start a dump")
+	require.Equal(t, 1, writes)
+	h.advance(time.Second)
+	h.reconcile()
+	require.True(t, h.fc.wasCalled())
+	assert.Equal(t, 1, writes)
+	assert.Equal(t, 2, h.checkCount(), "one offer check per period")
+	assert.Equal(t, []string{
+		podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFor(string(h.content.UID)),
+		podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFile,
+	}, h.filePaths)
+}
 
 func TestCheckpointProbe_DecidesInsteadOfReady(t *testing.T) {
 	h := newProbeHarness(t, fileProbeSpec("/tmp/ready", 1, 1, 0), nil)
