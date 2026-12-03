@@ -39,7 +39,6 @@ type probeHarness struct {
 	requeues      []time.Duration
 	fileContainer string
 	filePath      string
-	filePaths     []string
 	fileTO        time.Duration
 	httpURL       string
 	httpTO        time.Duration
@@ -55,7 +54,6 @@ func (h *probeHarness) ExecSync(_ context.Context, containerID string, cmd []str
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.fileContainer, h.filePath, h.fileTO = containerID, cmd[len(cmd)-1], timeout
-	h.filePaths = cmd[4:] // shell -c script sh paths...
 	return nil, nil, h.next()
 }
 
@@ -96,6 +94,8 @@ func newGateHarness(t *testing.T, probe *snapshotv1alpha1.CheckpointReadinessPro
 	}
 	h := &probeHarness{t: t, fc: &fakeCheckpointer{}, content: content, now: probeStart}
 	h.w = makeNodeController(t, h.fc, content, pod)
+	// Readiness tests exercise the offer protocol on a node with sufficient storage.
+	h.w.servingSpaceFn = func(string, string, bool) error { return nil }
 	// The dump that follows a passing probe resolves the source container.
 	h.w.runtime = &fakeRuntime{resolveContainerPID: 7}
 	h.w.hookExec = h
@@ -174,8 +174,6 @@ func TestServingSourceRequestsCaptureDuringWarmup(t *testing.T) {
 		CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
 		PeriodSeconds:                   1,
 	}, nil)
-	// This case exercises the offer protocol on a node with sufficient disk.
-	h.w.servingSpaceFn = func(string, string, bool) error { return nil }
 	writes := 0
 	h.w.writePodControlSentinelFn = func(podUID, container, name string, contents []byte) error {
 		writes++
@@ -185,7 +183,14 @@ func TestServingSourceRequestsCaptureDuringWarmup(t *testing.T) {
 		require.Equal(t, string(h.content.UID), string(contents))
 		return nil
 	}
-	h.results = []error{exitStatus(10), nil}
+	checks := 0
+	h.w.podControlSentinelExistsFn = func(uid, container string, names ...string) (bool, error) {
+		require.Equal(t, string(h.content.Spec.Source.PodRef.UID), uid)
+		require.Equal(t, "main", container)
+		require.Equal(t, []string{podcontract.SourceOfferFor(string(h.content.UID)), podcontract.SourceOfferFile}, names)
+		checks++
+		return checks == 2, nil
+	}
 	h.reconcile()
 	require.False(t, h.fc.wasCalled(), "requesting capture cannot start a dump")
 	require.Equal(t, 1, writes)
@@ -193,11 +198,27 @@ func TestServingSourceRequestsCaptureDuringWarmup(t *testing.T) {
 	h.reconcile()
 	require.True(t, h.fc.wasCalled())
 	assert.Equal(t, 1, writes)
-	assert.Equal(t, 2, h.checkCount(), "one offer check per period")
-	assert.Equal(t, []string{
-		podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFor(string(h.content.UID)),
-		podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFile,
-	}, h.filePaths)
+	assert.Equal(t, 2, checks)
+	assert.Zero(t, h.checkCount(), "warmup must not exec into the source")
+}
+
+func TestServingSourceCanDeclineBeforeCapture(t *testing.T) {
+	h := newProbeHarness(t, snapshotv1alpha1.CheckpointReadinessProbe{
+		CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
+	}, nil)
+	h.w.writePodControlSentinelFn = func(string, string, string, []byte) error { return nil }
+	h.updatePodStatus(func(pod *corev1.Pod) { pod.Status.ContainerStatuses[0].Ready = true })
+	h.w.podControlSentinelExistsFn = func(uid, container string, names ...string) (bool, error) {
+		require.Equal(t, string(h.content.Spec.Source.PodRef.UID), uid)
+		require.Equal(t, "main", container)
+		return len(names) == 1 && names[0] == podcontract.SourceDeclinedFile, nil
+	}
+	h.reconcile()
+	failed := meta.FindStatusCondition(getContent(t, h.w, h.content.Name).Status.Conditions, snapshotv1alpha1.PodSnapshotConditionFailed)
+	require.NotNil(t, failed)
+	require.Equal(t, reasonSourceAlreadyServing, failed.Reason)
+	require.False(t, h.fc.wasCalled())
+	require.Zero(t, h.checkCount())
 }
 
 func TestCheckpointProbe_DecidesInsteadOfReady(t *testing.T) {

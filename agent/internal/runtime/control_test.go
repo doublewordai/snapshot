@@ -332,6 +332,8 @@ func TestPodControlVolumeDir(t *testing.T) {
 		{"", "main"},
 		{"uid", ""},
 		{"..", "main"},
+		{".", "main"},
+		{"uid", "."},
 		{"uid", "../other"},
 		{"a/b", "main"},
 	} {
@@ -451,4 +453,33 @@ func TestWriteFileInDirRejectsPaths(t *testing.T) {
 			t.Errorf("WriteFileInDir(%q) succeeded, want error", name)
 		}
 	}
+}
+
+func TestControlOfferChecksScopedThenLegacyFile(t *testing.T) {
+	podsDir, volume := podsDirWithControlVolume(t)
+	dir, err := openPodControlDir(podsDir, "uid", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	check := func(found, failed bool) {
+		t.Helper()
+		got, err := controlSentinelExistsAt(dir, "scoped", "legacy")
+		if got != found || (err != nil) != failed {
+			t.Fatalf("offer = %v, %v; want found=%v, failed=%v", got, err, found, failed)
+		}
+	}
+	check(false, false)
+	if err := writeString(dir, "legacy", "", 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+	if err := os.Symlink("legacy", filepath.Join(volume, "main", "scoped")); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+	if err := writeString(dir, "scoped", "", 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
 }

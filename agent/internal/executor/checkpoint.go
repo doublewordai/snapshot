@@ -363,19 +363,12 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	if sourceDir != nil {
 		// Even a failed dump may have locked CUDA. Release the workload only
 		// after checking that both the GPU processes and Linux tasks can run.
-		handbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceHandbackTimeout)
-		var handbackErr error
-		if err != nil && data.CuInterpose.UsesCoordinator() {
-			// Prepare can fail after modifying a subset of participants. Such a
-			// source must take the worker's failure/restart path.
-			handbackErr = errors.New("shared CUDA mappings may be partially prepared")
-		} else {
-			handbackErr = resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, tmpDir, cudaJobFile, log)
-		}
-		cancel()
-		if handbackErr != nil {
-			signalErr := failClaimedSource(sourceDir, sourceFD)
-			return nil, errors.Join(err, fmt.Errorf("hand back checkpoint source: %w", handbackErr), signalErr)
+		if err := finishServingCapture(err, data.CuInterpose.UsesCoordinator(), sourceDir, sourceFD, func() error {
+			handbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceHandbackTimeout)
+			defer cancel()
+			return resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, tmpDir, cudaJobFile, log)
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -492,12 +485,18 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 
 const sourceHandbackTimeout = 2 * time.Minute
 
+// ErrSourceOfferWithdrawn means the worker withdrew before the agent claimed it.
+var ErrSourceOfferWithdrawn = errors.New("the source withdrew its checkpoint offer")
+
 func claimSourceOffer(dir *os.File, contentUID string) error {
 	err := renameSourceSignal(dir, podcontract.SourceOfferFor(contentUID), podcontract.SourceClaimFile)
 	if errors.Is(err, unix.ENOENT) {
 		// Legacy workers offer to any owner of the Pod. A worker using the
 		// scoped protocol never creates that entry, even after withdrawal.
-		return renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceClaimFile)
+		err = renameSourceSignal(dir, podcontract.SourceOfferFile, podcontract.SourceClaimFile)
+		if errors.Is(err, unix.ENOENT) {
+			return ErrSourceOfferWithdrawn
+		}
 	}
 	return err
 }
@@ -505,6 +504,22 @@ func claimSourceOffer(dir *os.File, contentUID string) error {
 func renameSourceSignal(dir *os.File, from, to string) error {
 	fd := int(dir.Fd())
 	return unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+}
+
+// A failed image cannot be published even when the worker resumes successfully.
+func finishServingCapture(captureErr error, sharedMappings bool, dir *os.File, sourceFD int, resume func() error) error {
+	var handbackErr error
+	// A GPU checkpoint failure can leave only some ranks prepared. Later CRIU
+	// and image errors occur after all ranks completed GPU capture.
+	if sharedMappings && StepOf(captureErr) == StepCheckpointGPU {
+		handbackErr = errors.New("shared CUDA mappings may be partially prepared")
+	} else {
+		handbackErr = resume()
+	}
+	if handbackErr != nil {
+		return errors.Join(captureErr, fmt.Errorf("hand back checkpoint source: %w", handbackErr), failClaimedSource(dir, sourceFD))
+	}
+	return captureErr
 }
 
 func failClaimedSource(dir *os.File, sourceFD int) error {
