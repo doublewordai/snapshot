@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/executor"
-	"github.com/ai-dynamo/snapshot/agent/internal/lifecyclehooks"
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
 	"github.com/ai-dynamo/snapshot/agent/internal/pagebroker"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
@@ -259,13 +258,12 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	ready, next := gate.runProbeIfDue(ctx, pod, containerStatus(pod, containerName), now)
 	if !ready {
 		if cs := containerStatus(pod, containerName); resumeSource && cs != nil && cs.Ready {
-			path := podcontract.SnapshotControlMountPath + "/" + podcontract.SourceDeclinedFile
-			withdrawn, err := lifecyclehooks.FileExists(ctx, w.hookExec, cs.ContainerID, path, gate.timeout)
+			withdrawn, err := w.podControlSentinelExistsFn(string(pod.UID), cs.Name, podcontract.SourceDeclinedFile)
 			if err != nil {
 				return err
 			}
 			if withdrawn {
-				return w.setSnapshotContentFailed(ctx, content, "SourceAlreadyServing", errors.New("the source withdrew its checkpoint offer"))
+				return w.setSnapshotContentFailed(ctx, content, reasonSourceAlreadyServing, executor.ErrSourceOfferWithdrawn)
 			}
 		}
 		// Pod events wake the work order more often than the period, so the
