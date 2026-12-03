@@ -72,6 +72,24 @@ func (f failingExec) ExecSync(context.Context, string, []string, time.Duration) 
 	return nil, nil, f.err
 }
 
+func TestFileExistsChecksBothOfferNamesInOneCommand(t *testing.T) {
+	dir := t.TempDir()
+	scoped, legacy := filepath.Join(dir, "scoped"), filepath.Join(dir, "legacy")
+	for _, offer := range []string{scoped, legacy} {
+		if err := os.WriteFile(offer, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		shell := &localShell{}
+		exists, err := FileExists(t.Context(), shell, "container", scoped, time.Second, legacy)
+		if err != nil || !exists || len(shell.cmds) != 2 {
+			t.Fatalf("checking %s: found=%t commands=%d err=%v", offer, exists, len(shell.cmds), err)
+		}
+		if err := os.Remove(offer); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestFileExists(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "it's ready")

@@ -35,13 +35,16 @@ const (
 	exitExists     = 12
 )
 
-// The scripts take the path as $1, never as part of the script, so no path
-// needs quoting. They follow symlinks: the command runs as the container, so
-// a link can only lead where the application itself could go.
+// The scripts take paths as positional arguments. They follow symlinks as the
+// container user, so a link can only lead where the application itself could go.
 var (
 	// fileExistsScript exits 0 for a regular file, exitMissing when nothing
 	// is at the path, and exitNotRegular for anything else.
-	fileExistsScript = fmt.Sprintf(`[ -f "$1" ] && exit 0; [ -e "$1" ] && exit %d; exit %d`,
+	fileExistsScript = fmt.Sprintf(`for p do
+    [ -f "$p" ] && exit 0
+    [ -e "$p" ] && { echo "$p" >&2; exit %d; }
+done
+exit %d`,
 		exitNotRegular, exitMissing)
 	// existingScript is the start of the marker script: it exits
 	// exitExists when a regular file is at the path, and exitNotRegular for
@@ -72,11 +75,11 @@ var shells = [][]string{
 	{"/busybox/sh", "-c"},
 }
 
-// FileExists reports whether a regular file exists at filePath in the
-// container. A missing file is false. Anything else at the path is an error,
-// so a caller never reads it as either answer.
-func FileExists(ctx context.Context, e Execer, containerID, filePath string, timeout time.Duration) (bool, error) {
-	code, output, err := runScript(ctx, e, containerID, fileExistsScript, filePath, timeout)
+// FileExists checks the paths in order in one container exec. It returns
+// true at the first regular file, false when all are missing, or an error
+// when it encounters a different file type.
+func FileExists(ctx context.Context, e Execer, containerID, filePath string, timeout time.Duration, alternatives ...string) (bool, error) {
+	code, output, err := runScript(ctx, e, containerID, fileExistsScript, filePath, timeout, alternatives...)
 	if err != nil {
 		return false, err
 	}
@@ -86,7 +89,7 @@ func FileExists(ctx context.Context, e Execer, containerID, filePath string, tim
 	case exitMissing:
 		return false, nil
 	case exitNotRegular:
-		return false, fmt.Errorf("%s in container %s is not a regular file", filePath, containerID)
+		return false, fmt.Errorf("%s in container %s is not a regular file", output, containerID)
 	default:
 		return false, fmt.Errorf("failed to check %s in container %s: exit code %d: %s", filePath, containerID, code, output)
 	}
@@ -123,14 +126,14 @@ func CreateMarker(ctx context.Context, e Execer, containerID, filePath string, t
 // full timeout for the runtime to stop it: CRI takes it in whole seconds, and
 // the time left after the shell is found would round down to 0, which means
 // no limit.
-func runScript(ctx context.Context, e Execer, containerID, script, filePath string, timeout time.Duration) (int, string, error) {
+func runScript(ctx context.Context, e Execer, containerID, script, filePath string, timeout time.Duration, alternatives ...string) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	shell, err := findShell(ctx, e, containerID, timeout)
 	if err != nil {
 		return 0, "", err
 	}
-	cmd := slices.Concat(shell, []string{script, "sh", filePath})
+	cmd := slices.Concat(shell, []string{script, "sh", filePath}, alternatives)
 	_, stderr, err := e.ExecSync(ctx, containerID, cmd, timeout)
 	if err == nil {
 		return 0, "", nil

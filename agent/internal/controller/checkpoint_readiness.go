@@ -34,6 +34,7 @@ type checkpointGate struct {
 	threshold  int32
 	emitEvents bool
 
+	contentUID  string
 	containerID string
 	successes   int32
 	nextCheck   time.Time
@@ -41,6 +42,7 @@ type checkpointGate struct {
 
 // checkpointReadiness owns readiness probes for both capture paths.
 type checkpointReadiness struct {
+	writeRequest    func(context.Context, string, string, string, []byte) error
 	checkpointGates *sync.Map
 	clientset       kubernetes.Interface
 	status          contentStatus
@@ -60,10 +62,13 @@ func (w checkpointReadiness) getCheckpointGate(
 	pod *corev1.Pod,
 	containerName string, exec lifecyclehooks.Execer, httpClient *http.Client,
 ) (*checkpointGate, error) {
-	if gate, ok := w.checkpointGates.Load(content.Name); ok {
-		return gate.(*checkpointGate), nil
+	if cached, ok := w.checkpointGates.Load(content.Name); ok {
+		gate := cached.(*checkpointGate)
+		if gate.contentUID == string(content.UID) {
+			return gate, nil
+		}
 	}
-	gate, err := newCheckpointGate(findCheckpointReadinessProbe(content, containerName), exec, httpClient)
+	gate, err := w.newCheckpointGate(findCheckpointReadinessProbe(content, containerName), string(content.UID), exec, httpClient)
 	if err == nil {
 		err = gate.handler.Check(pod, containerName)
 	}
@@ -79,14 +84,15 @@ func (w checkpointReadiness) getCheckpointGate(
 			waitingForCheckpointReadinessReason,
 			fmt.Sprintf("Waiting for the checkpoint readiness probe of container %q", containerName))
 	}
+	gate.contentUID = string(content.UID)
 	w.checkpointGates.Store(content.Name, gate)
 	return gate, nil
 }
 
 // newCheckpointGate returns the gate for probe, or for the Ready condition
 // when probe is nil. It is the only place that tells the kinds apart. A file
-// probe runs through exec, and an HTTP probe sends through client.
-func newCheckpointGate(probe *snapshotv1alpha1.CheckpointReadinessProbe, exec lifecyclehooks.Execer, client *http.Client) (*checkpointGate, error) {
+// probe runs through the container and an HTTP probe uses the hook client.
+func (w checkpointReadiness) newCheckpointGate(probe *snapshotv1alpha1.CheckpointReadinessProbe, contentUID string, exec lifecyclehooks.Execer, httpClient *http.Client) (*checkpointGate, error) {
 	if probe == nil {
 		return &checkpointGate{handler: lifecyclehooks.ReadyCondition{}, threshold: 1}, nil
 	}
@@ -99,15 +105,48 @@ func newCheckpointGate(probe *snapshotv1alpha1.CheckpointReadinessProbe, exec li
 	}
 	switch {
 	case probe.ResumeSource:
-		gate.handler = &lifecyclehooks.FileProbe{Exec: exec, Path: podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFile}
+		gate.handler = &servingSourceProbe{
+			FileProbe: lifecyclehooks.FileProbe{
+				Exec: exec,
+				Path: podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFile,
+			},
+			contentUID:   contentUID,
+			writeRequest: w.writeRequest,
+		}
 	case probe.File != nil:
 		gate.handler = &lifecyclehooks.FileProbe{Exec: exec, Path: probe.File.Path}
 	case probe.HTTPGet != nil:
-		gate.handler = &lifecyclehooks.HTTPProbe{Client: client, Action: probe.HTTPGet}
+		gate.handler = &lifecyclehooks.HTTPProbe{Client: httpClient, Action: probe.HTTPGet}
 	default:
 		return nil, errors.New("it has neither file nor httpGet")
 	}
 	return gate, nil
+}
+
+// The controller has selected this work order and resolved the physical Pod.
+// Tell the engine during warm-up. It still owns the decision to quiesce and
+// the executor must claim its offer before touching the source.
+type servingSourceProbe struct {
+	lifecyclehooks.FileProbe
+	contentUID   string
+	writeRequest func(context.Context, string, string, string, []byte) error
+	requested    bool
+}
+
+func (p *servingSourceProbe) Probe(ctx context.Context, pod *corev1.Pod, status *corev1.ContainerStatus, timeout time.Duration) error {
+	if !p.requested {
+		if err := p.writeRequest(ctx, string(pod.UID), status.Name, podcontract.SourceRequestFile, []byte(p.contentUID)); err != nil {
+			return err
+		}
+		p.requested = true
+	}
+	path := podcontract.SnapshotControlMountPath + "/" + podcontract.SourceOfferFor(p.contentUID)
+	// Older workers offer to any owner of the Pod. Poll both paths in one exec.
+	exists, err := lifecyclehooks.FileExists(ctx, p.Exec, status.ContainerID, path, timeout, p.Path)
+	if err == nil && !exists {
+		return errors.New("the worker has not offered its checkpoint")
+	}
+	return err
 }
 
 // runProbeIfDue runs the handler if a check is due, and reports whether the

@@ -471,7 +471,7 @@ func newDefaultController(
 		return executor.FetchArtifactManifest(ctx, cfg.PageBroker.ControlSocketPath, artifact)
 	}
 	w.captureStatus = contentStatus{client: typedClient, manifests: &w.manifests}
-	w.readiness = checkpointReadiness{checkpointGates: &w.checkpointGates, clientset: clientset, status: w.captureStatus}
+	w.readiness = checkpointReadiness{writeRequest: w.podVolumes.Write, checkpointGates: &w.checkpointGates, clientset: clientset, status: w.captureStatus}
 	return w
 }
 
