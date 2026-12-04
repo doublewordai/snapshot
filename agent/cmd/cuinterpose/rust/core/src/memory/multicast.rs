@@ -545,8 +545,7 @@ pub fn restore(state: &mut ProcessState, operation: Operation) -> Result<()> {
                 }
                 Operation::RestoreMulticastImporters if !creator => {
                     let (fd, metadata) =
-                        sharing::request_export(object.reference, object.reference.creator_pid)
-                            .map_err(Error::PeerExport)?;
+                        sharing::request_export(object.reference, object.reference.creator_pid)?;
                     if !matches!(metadata, sharing::ExportMetadata::Multicast(properties) if properties == object.properties)
                     {
                         return Err(Error::from(CUDA_ERROR_INVALID_HANDLE));
