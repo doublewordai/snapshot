@@ -294,8 +294,7 @@ impl ProcessState {
                     })
                 {
                     let owner = self.checkpoint_owners[&allocation.reference.id];
-                    let (raw, metadata) = sharing::request_export(allocation.reference, owner)
-                        .map_err(Error::PeerExport)?;
+                    let (raw, metadata) = sharing::request_export(allocation.reference, owner)?;
                     if !matches!(metadata, sharing::ExportMetadata::Unicast { size, .. } if size == allocation.size)
                     {
                         return Err(Error::from(CUDA_ERROR_INVALID_HANDLE));
