@@ -44,7 +44,7 @@ func compressAfterResume(ctx context.Context, dir string, rawBytes uint64, log l
 		return stored, false, nil
 	}
 	if rawBytes == 0 || unix.Statfs(dir, &fs) != nil || fs.Type != unix.TMPFS_MAGIC ||
-		rawBytes > fs.Bavail*uint64(fs.Bsize)/2 || !offlineMemoryAvailable(rawBytes) {
+		rawBytes > fs.Bavail*uint64(fs.Bsize)/2 || !stagingMemoryAvailable(rawBytes) {
 		return stored, false, nil
 	}
 	// Leave most of the remaining deadline for publication. Timing out this
@@ -171,7 +171,7 @@ var offlineSlot = make(chan struct{}, 1)
 
 // tmpfs space alone says nothing about a pod's memory limit. Require spare
 // physical memory and headroom under every visible cgroup v2 memory limit.
-func offlineMemoryAvailable(bytes uint64) bool {
+func stagingMemoryAvailable(bytes uint64) bool {
 	proc, err := procfs.NewDefaultFS()
 	if err != nil {
 		return false

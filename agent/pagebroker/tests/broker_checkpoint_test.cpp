@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -42,6 +43,40 @@ TEST_F(BrokerTransferTest, BothCheckpointModesUseGenericPreparationAndPublicatio
     EXPECT_TRUE(fs::exists(storage_ / "saved/payload"));
     EXPECT_FALSE(fs::exists(output));
   }
+}
+
+TEST_F(BrokerTransferTest, CheckpointBudgetIsSharedWithRestoreUntilCleanup)
+{
+  Broker broker(staging_, storage_);
+  auto capture = Checkpoint(false);
+  capture.mutable_prepare_staged_checkpoint()->set_reserve_bytes(8);
+  const auto resources = Limit(broker, 10, 2);
+  ASSERT_EQ(broker.HandleRequest(capture).staged_checkpoint_directory().reserved_bytes(), 8u);
+  EXPECT_EQ(resources->reserved, 8u);
+  // The restore needs five more bytes. The checkpoint hasn't written any files yet.
+  EXPECT_EQ(broker.HandleRequest(Restore()).failure().code(), Failure::INSUFFICIENT_STORAGE);
+  capture.mutable_abort();
+  ASSERT_TRUE(broker.HandleRequest(capture).has_abort_complete());
+  EXPECT_EQ(resources->reserved, 0u);
+  EXPECT_FALSE(fs::exists(CheckpointOutput(false)));
+  EXPECT_TRUE(broker.HandleRequest(Restore()).has_staged_restore_directory());
+}
+
+TEST_F(BrokerTransferTest, FilesystemReservationRefusesOverflowAndReleasesOnCommit)
+{
+  Broker broker(staging_, storage_);
+  auto capture = Checkpoint(false);
+  capture.mutable_prepare_staged_checkpoint()->set_reserve_bytes(8);
+  SetReservedStaging(broker, std::numeric_limits<uintmax_t>::max() - 4);
+  EXPECT_EQ(broker.HandleRequest(capture).failure().code(), Failure::INSUFFICIENT_STORAGE);
+  EXPECT_FALSE(fs::exists(CheckpointOutput(false)));
+  SetReservedStaging(broker, 0);
+  ASSERT_EQ(broker.HandleRequest(capture).staged_checkpoint_directory().reserved_bytes(), 8u);
+  EXPECT_EQ(ReservedStaging(broker), 8u);
+  std::ofstream(CheckpointOutput(false) / "payload") << "data";
+  capture.mutable_commit();
+  ASSERT_TRUE(broker.HandleRequest(capture).has_commit_complete());
+  EXPECT_EQ(ReservedStaging(broker), 0u);
 }
 
 TEST_F(BrokerTransferTest, CheckpointReservesInitialByteBeforeBackendPreparation)

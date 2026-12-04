@@ -82,6 +82,7 @@ type NodeController struct {
 	// hostProcPath is where the agent reads the node's processes; tests point it elsewhere.
 	hostProcPath string
 
+	servingSpaceFn       func(string, string, bool) error
 	reviveGPUProcessesFn func(context.Context, []int, string, logr.Logger) error
 	restoreQueue         workqueue.TypedRateLimitingInterface[client.ObjectKey]
 	restorePodLister     corev1listers.PodLister
@@ -433,6 +434,7 @@ func newDefaultController(
 		controlSentinelExistsFn: snapshotruntime.ControlSentinelExists,
 		sendSignalFn:            snapshotruntime.SendSignalToPID,
 		hostProcPath:            snapshotruntime.HostProcPath,
+		servingSpaceFn:          executor.CheckServingCaptureSpace,
 		reviveGPUProcessesFn:    cuda.ReviveProcessTree,
 		hookExec:                rt,
 		hookHTTP:                lifecyclehooks.NewHTTPClient(),

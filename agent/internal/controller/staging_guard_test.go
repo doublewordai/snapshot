@@ -17,7 +17,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/executor"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	snapshottypes "github.com/ai-dynamo/snapshot/agent/internal/types"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
@@ -98,6 +100,7 @@ func TestCheckStagingCapacityIgnoresWhatOtherCapturesHold(t *testing.T) {
 // not retried, because the size of staging does not change.
 func TestReconcileCaptureRecordsImageTooLarge(t *testing.T) {
 	content := makeWorkOrder("content-a", "node-a", "a")
+	content.Spec.Storage = &snapshotv1alpha1.CheckpointStorageBinding{StoreID: "store-a"}
 	pod := makeSourcePod()
 	refusal := &executor.StagingCapacityError{Err: errors.New("image needs at least 4 bytes of staging")}
 	fc := &fakeCheckpointer{err: fmt.Errorf("checkpoint: %w", refusal)}
@@ -111,6 +114,30 @@ func TestReconcileCaptureRecordsImageTooLarge(t *testing.T) {
 	assert.Equal(t, reasonImageTooLarge,
 		meta.FindStatusCondition(got.Status.Conditions, snapshotv1alpha1.PodSnapshotConditionFailed).Reason)
 	assert.Equal(t, captureFailure{reason: reasonImageTooLarge}, classifyCaptureFailure(fc.err))
+}
+
+func TestServingStoreFullLeavesWorkerUnrequested(t *testing.T) {
+	content := makeWorkOrder("content-a", "node-a", "a")
+	content.Spec.Containers = []snapshotv1alpha1.ContainerSnapshotConfig{{Name: "main",
+		CheckpointReadinessProbe: &snapshotv1alpha1.CheckpointReadinessProbe{
+			CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
+		},
+	}}
+	pod := makeSourcePod()
+	pod.Spec.Containers = []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("7Ei")},
+	}}}
+	fc := &fakeCheckpointer{}
+	w := makeNodeController(t, fc, content, pod)
+	w.readiness.writeRequest = func(context.Context, string, string, string, []byte) error {
+		t.Fatal("the worker was asked to pause")
+		return nil
+	}
+	require.NoError(t, w.reconcileCapture(t.Context(), content.Name))
+	failed := meta.FindStatusCondition(getContent(t, w, content.Name).Status.Conditions, snapshotv1alpha1.PodSnapshotConditionFailed)
+	require.NotNil(t, failed)
+	assert.Equal(t, reasonStoreExhausted, failed.Reason)
+	assert.False(t, fc.wasCalled())
 }
 
 // The preflight only ever establishes "too big", never "fits", so a capture it

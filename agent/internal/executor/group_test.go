@@ -1565,7 +1565,7 @@ func received(steps chan string) []string {
 }
 
 // serveCheckpointStaging answers the PageBroker requests of a capture or a
-// staged restore until the test ends: its preparation with staging, its
+// staged restore until the test ends: direct preparation,
 // commit, and its abort.
 func serveCheckpointStaging(t *testing.T, staging string) string {
 	t.Helper()
@@ -1592,10 +1592,10 @@ func recordCheckpointStaging(t *testing.T, staging string, requests chan<- strin
 				response := &pagebroker.Response{}
 				var asked string
 				switch {
-				case request.GetPrepareStagedCheckpoint() != nil:
+				case request.GetPrepareDirectCheckpoint() != nil:
 					asked = "prepare"
-					response.Result = &pagebroker.Response_StagedCheckpointDirectory{
-						StagedCheckpointDirectory: &pagebroker.StagedCheckpointDirectory{ImageDirectory: &staging},
+					response.Result = &pagebroker.Response_DirectCheckpointDirectory{
+						DirectCheckpointDirectory: &pagebroker.DirectCheckpointDirectory{ImageDirectory: &staging},
 					}
 				case request.GetStagedRestore() != nil:
 					asked = "staged restore"

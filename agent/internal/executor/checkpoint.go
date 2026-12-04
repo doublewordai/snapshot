@@ -339,17 +339,31 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	}
 	// One inspection decides both the capture mode and whether staging must hold the image.
 	direct = capturesDirectly(usePageBrokerGPU, bound, req.Storage)
-	if !direct && req.CheckStagingCapacity != nil {
+	if bound && !direct && req.CheckStagingCapacity != nil {
 		if err := req.CheckStagingCapacity(); err != nil {
 			return result, failStep(StepPrepareCheckpoint, &StagingCapacityError{Err: err})
 		}
 	}
+	budget, err := checkpointSpaceBudget(ctx, req, state, bound, usePageBrokerGPU)
+	if err != nil {
+		return result, failStep(StepPrepareCheckpoint, err)
+	}
+	staging := cfg.PageBroker.StagingPath
+	preferStaging := !req.ResumeSource && req.Pod.MemoryLimit != "" && staging != "" &&
+		executionContext == nil && checkCaptureSpace(staging, budget, true) == nil
 	preparationAttempted = true
-	tmpDir, gpu, err = prepareCheckpointTarget(ctx, broker, transactionID, bound, target, finalDir, executionContext)
+	var staged bool
+	tmpDir, gpu, staged, err = prepareCheckpointTarget(ctx, broker, transactionID, target, finalDir, executionContext, preferStaging, budget)
 	if err != nil {
 		preparationAttempted = !pagebroker.IsDialError(err)
 		return result, failStep(StepPrepareCheckpoint, err)
 	}
+	if budget > 0 {
+		if err := checkCaptureSpace(tmpDir, budget, staged); err != nil {
+			return result, failStep(StepPrepareCheckpoint, err)
+		}
+	}
+	log.Info("Prepared checkpoint storage", "directory", tmpDir, "staged", staged, "budget_bytes", budget)
 
 	state.CuInterpose, err = inspectCuInterposeFunc(ctx, state, req.CuInterposeRequested, req.Group == nil)
 	if err != nil {
@@ -947,10 +961,10 @@ func (e *DumpSpaceError) Unwrap() error { return e.Err }
 
 // withDumpDirectory records where a dump was writing when it filled the volume.
 func withDumpDirectory(err error, dir string) error {
-	if err == nil || !errors.Is(err, unix.ENOSPC) {
-		return err
+	if errno := snapshotruntime.FullDiskErrno(err); errno != nil {
+		return &DumpSpaceError{Dir: dir, Err: errors.Join(err, errno)}
 	}
-	return &DumpSpaceError{Dir: dir, Err: err}
+	return err
 }
 
 // withGPUDirectory records where PageBroker was writing GPU data when the
@@ -965,7 +979,7 @@ func withGPUDirectory(err error, dir string) error {
 // IsOutOfSpace reports a full filesystem. PageBroker gives a full volume no
 // code of its own, so for its errors the message text is all there is.
 func IsOutOfSpace(err error) bool {
-	return errors.Is(err, unix.ENOSPC) ||
+	return snapshotruntime.FullDiskErrno(err) != nil ||
 		strings.Contains(strings.ToLower(err.Error()), strings.ToLower(unix.ENOSPC.Error()))
 }
 
@@ -1345,26 +1359,32 @@ func abortCheckpointTransaction(broker pagebroker.Client, transactionID string, 
 	return cause
 }
 
-func prepareCheckpoint(ctx context.Context, broker pagebroker.Client, transactionID, destination string, gpuContext *pagebroker.GpuContext) (string, *pagebroker.CustomStorageExecution, error) {
-	if gpuContext == nil {
-		directory, err := broker.PrepareCheckpoint(ctx, transactionID, destination)
-		return directory, nil, err
+// Filesystem transactions can write beside their destination. Bound stores instead
+// return a staging directory and publish by artifact identity.
+func prepareCheckpointTarget(ctx context.Context, broker pagebroker.Client, transactionID string, target *pagebroker.ArtifactTarget, destination string, gpuContext *pagebroker.GpuContext, preferStaging bool, budget uint64) (string, *pagebroker.CustomStorageExecution, bool, error) {
+	if target != nil {
+		if gpuContext != nil {
+			dir, gpu, err := broker.PrepareGPUArtifactCheckpoint(ctx, transactionID, target, nil, gpuContext, budget)
+			return dir, gpu, !pagebroker.IsFilesystemStore(target.GetStorage()), err
+		}
+		dir, err := broker.PrepareArtifactCheckpoint(ctx, transactionID, target, nil, budget)
+		return dir, nil, true, err
 	}
-	return broker.PrepareGPUCheckpoint(ctx, transactionID, destination, gpuContext)
-}
-
-// prepareCheckpointTarget prepares the PageBroker transaction for a bound (artifact-addressed)
-// or legacy (filesystem) checkpoint destination.
-func prepareCheckpointTarget(ctx context.Context, broker pagebroker.Client, transactionID string, bound bool, target *pagebroker.ArtifactTarget, destination string, gpuContext *pagebroker.GpuContext) (string, *pagebroker.CustomStorageExecution, error) {
-	switch {
-	case bound && gpuContext != nil:
-		return broker.PrepareGPUArtifactCheckpoint(ctx, transactionID, target, nil, gpuContext)
-	case bound:
-		directory, err := broker.PrepareArtifactCheckpoint(ctx, transactionID, target, nil)
-		return directory, nil, err
-	default:
-		return prepareCheckpoint(ctx, broker, transactionID, destination, gpuContext)
+	if gpuContext != nil {
+		dir, gpu, err := broker.PrepareGPUCheckpoint(ctx, transactionID, destination, gpuContext)
+		return dir, gpu, false, withDumpDirectory(err, destination)
 	}
+	if preferStaging {
+		dir, err := broker.PrepareCheckpoint(ctx, transactionID, destination, budget)
+		var refused *pagebroker.FailureError
+		if !errors.As(err, &refused) || refused.Code() != pagebroker.Failure_INSUFFICIENT_STORAGE {
+			return dir, nil, true, err
+		}
+		// The broker rejected staging before owning any files and released
+		// this transaction ID. Only a definite space refusal permits fallback.
+	}
+	dir, err := broker.PrepareDirectCheckpoint(ctx, transactionID, destination)
+	return dir, nil, false, withDumpDirectory(err, destination)
 }
 
 // commitCheckpointArtifact commits the PageBroker transaction, publishing an artifact for a

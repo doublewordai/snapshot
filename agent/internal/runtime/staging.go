@@ -4,7 +4,9 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,4 +32,19 @@ func StagingShortfall(minimum, total int64) int64 {
 		return minimum - total
 	}
 	return 0
+}
+
+// FullDiskErrno recognizes a full filesystem or a quota reached by this writer.
+// CRIU, tar and PageBroker can only carry the kernel error as diagnostic text.
+func FullDiskErrno(err error) error {
+	if err == nil {
+		return nil
+	}
+	message := strings.ToLower(err.Error())
+	for _, errno := range []unix.Errno{unix.ENOSPC, unix.EDQUOT} {
+		if errors.Is(err, errno) || strings.Contains(message, errno.Error()) {
+			return errno
+		}
+	}
+	return nil
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-logr/logr"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -162,6 +163,28 @@ func TestResolveVisibleDevices(t *testing.T) {
 				t.Fatalf("UUIDs = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDeviceMemoryCapacityRequiresEveryAllocatedGPU(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		output string
+		want   uint64
+	}{
+		{"GPU-b, 8\nGPU-a, 16", 24 << 20},
+		{"GPU-a, 16", 0}, {"GPU-a, 16\nGPU-a, 8", 0}, {"GPU-a, N/A", 0},
+	} {
+		t.Setenv("GPU_INVENTORY", tc.output)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\nprintf '%s\\n' \"$GPU_INVENTORY\"\n"), 0700))
+		got, err := DeviceMemoryCapacity(t.Context(), []string{"GPU-a", "GPU-b"})
+		if tc.want == 0 {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		require.Equal(t, tc.want, got)
 	}
 }
 

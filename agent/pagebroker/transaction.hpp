@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -85,6 +86,8 @@ class Transaction {
   // Records exclusive ownership after the capture directory has been created.
   void OwnDirectory(const Path& directory);
 
+  // Adopt a successful filesystem-space reservation until the output is removed.
+  void HoldStaging(std::shared_ptr<std::atomic<uintmax_t>> counter, uintmax_t bytes) noexcept;
   void Reserve(uintmax_t bytes);
   Cancellation cancellation() const { return cancellation_.WithDeadline(deadline_); }
   CheckpointPublication* publication() { return publication_ ? &*publication_ : nullptr; }
@@ -111,6 +114,8 @@ class Transaction {
   Cancellation::Clock::time_point deadline_ = Cancellation::Clock::time_point::max();
   std::shared_ptr<TransactionResources> resources_;
   uintmax_t reserved_ = 0;
+  std::shared_ptr<std::atomic<uintmax_t>> staging_counter_;
+  uintmax_t staging_bytes_ = 0;
   bool released_ = false;
   std::optional<CheckpointPublication> publication_;
   Path transfer_directory_;

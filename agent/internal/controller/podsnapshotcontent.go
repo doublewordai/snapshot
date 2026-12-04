@@ -268,6 +268,20 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 		return err
 	}
 
+	// Check before writing source-request, while the worker can still register
+	// immediately. The executor rechecks the actual directory before claiming it.
+	if resumeSource {
+		path := w.config.Storage.BasePath
+		if content.Spec.Storage != nil {
+			path = w.config.PageBroker.StagingPath
+		}
+		if path != "" {
+			if err := w.servingSpaceFn(path, podEnvironment(pod, containerName).MemoryLimit, content.Spec.Storage != nil); err != nil {
+				return w.captureStatus.setSnapshotContentFailed(ctx, content, servingSpaceReason(content, err), err)
+			}
+		}
+	}
+
 	// Check the opt-in before labeling the source and waiting for readiness, so a misconfigured
 	// Pod fails without waiting for its workload to become ready.
 	cuInterposeRequested, err := preflightCuInterpose(pod, containerName)
@@ -586,7 +600,12 @@ func (w *NodeController) runCheckpoint(
 		if resumeSource {
 			// The offer is single-use. The executor alone owns GPU handback.
 			// Never run the terminating Job failure or retry path on a serving Pod.
-			return w.failCheckpoint(ctx, logger, content, pod, classifyCaptureFailure(err).reason, err)
+			reason := classifyCaptureFailure(err).reason
+			var spaceErr *executor.DumpSpaceError
+			if errors.As(err, &spaceErr) {
+				reason = servingSpaceReason(content, err)
+			}
+			return w.failCheckpoint(ctx, logger, content, pod, reason, err)
 		}
 
 		// Measured while the source is still suspended, so the tree the dump was
@@ -1074,4 +1093,16 @@ func artifactLookupError(err error) error {
 		return nil
 	}
 	return fmt.Errorf("look up the committed artifact: %w", err)
+}
+
+// A serving capture has one offer, so retries cannot clear either shortage.
+func servingSpaceReason(content *snapshotv1alpha1.PodSnapshotContent, err error) string {
+	var full *executor.DumpSpaceError
+	if !errors.As(err, &full) {
+		return reasonCheckpointFailed
+	}
+	if content.Spec.Storage != nil {
+		return reasonStagingUnavailable
+	}
+	return reasonStoreExhausted
 }

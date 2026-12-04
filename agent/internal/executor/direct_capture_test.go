@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -49,7 +50,7 @@ func TestCheckpointRefusesAStagedCaptureThatStagingCannotHold(t *testing.T) {
 	refusal := errors.New("image needs at least 4 bytes of staging")
 	cfg := &types.AgentConfig{Storage: types.StorageSpec{BasePath: t.TempDir()}}
 	req := CheckpointRequest{
-		ContentUID: "content-uid", ContainerID: "source", ContainerName: "main",
+		StoreID: "store-v1-" + strings.Repeat("a", 64), ContentUID: "content-uid", ContainerID: "source", ContainerName: "main",
 		CheckStagingCapacity: func() error { return refusal },
 	}
 
