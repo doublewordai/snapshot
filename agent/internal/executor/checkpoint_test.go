@@ -1165,7 +1165,7 @@ func TestSourceClaimAndWithdrawalHaveOneWinner(t *testing.T) {
 			require.NoError(t, renameSourceSignal(dir, podcontract.SourceClaimFile, podcontract.SourceContinueFile))
 			winner = podcontract.SourceContinueFile
 		} else {
-			require.ErrorIs(t, claim, unix.ENOENT)
+			require.ErrorIs(t, claim, ErrSourceOfferWithdrawn)
 			require.NoError(t, withdrawn)
 		}
 		b, err := os.ReadFile(filepath.Join(dir.Name(), winner))
@@ -1181,7 +1181,7 @@ func TestSourceOfferBelongsToOneWorkOrder(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, dir.Close()) })
 	offer := podcontract.SourceOfferFor("selected")
 	require.NoError(t, os.WriteFile(filepath.Join(dir.Name(), offer), []byte("engine"), 0600))
-	require.ErrorIs(t, claimSourceOffer(dir, "replacement"), unix.ENOENT)
+	require.ErrorIs(t, claimSourceOffer(dir, "replacement"), ErrSourceOfferWithdrawn)
 	require.NoError(t, claimSourceOffer(dir, "selected"))
 }
 
@@ -1201,4 +1201,44 @@ func TestFailedSharedSourceRestartsWithoutContinue(t *testing.T) {
 	require.Error(t, cmd.Wait())
 	require.FileExists(t, filepath.Join(path, podcontract.SourceFailedFile))
 	require.NoFileExists(t, filepath.Join(path, podcontract.SourceContinueFile))
+}
+
+func TestSharedSourceHandbackAfterCaptureFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		captureErr  error
+		handbackErr error
+		tryResume   bool
+		continued   bool
+	}{
+		{"partial GPU preparation", failStep(StepCheckpointGPU, errors.New("prepare failed")), nil, false, false},
+		{"CRIU failure", failStep(StepDumpCRIU, errors.New("dump failed")), nil, true, true},
+		{"manifest failure", errors.New("write manifest"), nil, true, true},
+		{"overlay failure with missing rank", failStep(StepCaptureOverlay, errors.New("overlay")), errors.New("missing rank"), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := t.TempDir()
+			dir, err := os.Open(path)
+			require.NoError(t, err)
+			defer dir.Close()
+			require.NoError(t, os.WriteFile(filepath.Join(path, podcontract.SourceClaimFile), nil, 0600))
+			tried := false
+			err = finishServingCapture(tc.captureErr, true, dir, -1, func() error {
+				tried = true
+				if tc.handbackErr != nil {
+					return tc.handbackErr
+				}
+				return renameSourceSignal(dir, podcontract.SourceClaimFile, podcontract.SourceContinueFile)
+			})
+			require.ErrorIs(t, err, tc.captureErr)
+			require.Equal(t, tc.tryResume, tried)
+			if tc.continued {
+				require.FileExists(t, filepath.Join(path, podcontract.SourceContinueFile))
+				require.NoFileExists(t, filepath.Join(path, podcontract.SourceFailedFile))
+			} else {
+				require.FileExists(t, filepath.Join(path, podcontract.SourceFailedFile))
+				require.NoFileExists(t, filepath.Join(path, podcontract.SourceContinueFile))
+			}
+		})
+	}
 }

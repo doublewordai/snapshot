@@ -68,8 +68,9 @@ type CheckpointReadinessProbe struct {
 type CheckpointReadinessProbeHandler struct {
 	// ResumeSource negotiates a checkpoint with the application through the control
 	// emptyDir. The agent keeps this source alive, hands back its GPU and releases
-	// the application before publishing the artifact. Supports driver-backed
-	// single-GPU and CPU workloads. An older agent rejects this probe handler.
+	// the application before publishing the artifact. GPU workloads use
+	// driver-backed capture. A source using multiple GPUs on one node must
+	// opt into cuInterpose. An older agent rejects this probe handler.
 	// +optional
 	// +kubebuilder:validation:Enum=true
 	ResumeSource bool `json:"resumeSource,omitempty"`

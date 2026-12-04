@@ -44,6 +44,11 @@ of its own, so a probe that never passes waits until you delete the
 a `SnapshotJob`'s `activeDeadlineSeconds` stops it. The `PodSnapshot` then
 fails at most five minutes after the Pod ended.
 
+If a `SnapshotJob` reports `DeadlineExceeded` and its message says the source
+Pod was last observed waiting to be scheduled, check the Pod's scheduling
+events. They can show whether any node met its resource requests and scheduling
+constraints before the Job deleted the Pod.
+
 ## A Checkpoint Fails with `InvalidCheckpointReadinessProbe`
 
 The agent refused the container's `checkpointReadinessProbe` before running it,
@@ -182,6 +187,12 @@ kubectl get pvc -n <snapshot-ns>
 When the workload opted into the cuinterpose shim, every CUDA process must have
 loaded it, its delivery mount must be read-only, and the coordinator must
 answer before the checkpoint becomes destructive.
+
+If a serving worker stalls during model initialization, check its container
+logs for `cuinterpose: peer export`. On a failed export, the message identifies
+the requesting process and the process serving the allocation by their PIDs in
+the workload namespace. Compare both processes' stacks. A worker can stall
+before offering a checkpoint, while the agent is still waiting for it.
 
 **Likely causes:**
 

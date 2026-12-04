@@ -6,7 +6,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 )
 
@@ -63,8 +63,6 @@ func TestSnapshotJobTerminalFailure(t *testing.T) {
 		Reason: snapshotv1alpha1.ReasonSourceCompletedWithoutCapture, Message: "source exited without a capture result",
 	}}}}
 	pending := &snapshotv1alpha1.PodSnapshot{}
-	failedAfterScheduling := failed.DeepCopy()
-	failedAfterScheduling.Status.BoundPodSnapshotContentName = ptr.To("content")
 
 	complete := func() batchv1.JobCondition {
 		return batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
@@ -78,8 +76,6 @@ func TestSnapshotJobTerminalFailure(t *testing.T) {
 		conditions []batchv1.JobCondition
 		snapshot   *snapshotv1alpha1.PodSnapshot
 		wantReason string
-		// wantUnscheduled is whether the failure says the source Pod was never scheduled.
-		wantUnscheduled bool
 	}{
 		{name: "active Job and pending capture keep waiting", snapshot: pending},
 		{name: "Complete=False is not terminal", conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionFalse}}, snapshot: pending},
@@ -99,8 +95,7 @@ func TestSnapshotJobTerminalFailure(t *testing.T) {
 		{name: "PodSnapshot failure reports capture failure", snapshot: failed, wantReason: snapshotv1alpha1.ReasonCaptureFailed},
 		{name: "source completion without capture preserves its specific reason", conditions: []batchv1.JobCondition{complete()}, snapshot: sourceCompletedWithoutCapture, wantReason: snapshotv1alpha1.ReasonSourceCompletedWithoutCapture},
 		{name: "capture failure detail wins over a raced Job failure", conditions: []batchv1.JobCondition{failedCondition(batchv1.JobFailed, "BackoffLimitExceeded")}, snapshot: failed, wantReason: snapshotv1alpha1.ReasonCaptureFailed},
-		{name: "deadline before the source Pod was scheduled says so", conditions: []batchv1.JobCondition{failedCondition(batchv1.JobFailureTarget, batchv1.JobReasonDeadlineExceeded)}, snapshot: failed, wantReason: snapshotv1alpha1.ReasonDeadlineExceeded, wantUnscheduled: true},
-		{name: "deadline after the source Pod was scheduled keeps the Job's message", conditions: []batchv1.JobCondition{failedCondition(batchv1.JobFailureTarget, batchv1.JobReasonDeadlineExceeded)}, snapshot: failedAfterScheduling, wantReason: snapshotv1alpha1.ReasonDeadlineExceeded},
+		{name: "deadline expiry wins over its collateral capture failure", conditions: []batchv1.JobCondition{failedCondition(batchv1.JobFailureTarget, batchv1.JobReasonDeadlineExceeded)}, snapshot: failed, wantReason: snapshotv1alpha1.ReasonDeadlineExceeded},
 	}
 
 	for _, test := range tests {
@@ -113,8 +108,51 @@ func TestSnapshotJobTerminalFailure(t *testing.T) {
 			}
 			require.NotNil(t, failure)
 			assert.Equal(t, test.wantReason, failure.reason)
-			require.NotNil(t, failure.cause)
-			assert.Equal(t, test.wantUnscheduled, strings.Contains(failure.cause.Error(), "never scheduled"), failure.cause.Error())
+			assert.NotNil(t, failure.cause)
+		})
+	}
+}
+
+func TestSnapshotJobDeadlineAfterSourcePodDeletion(t *testing.T) {
+	const deadline = "source Job exceeded activeDeadlineSeconds: Job was active longer than specified deadline"
+	const missing = `source pod "worker-0" no longer exists`
+	const waiting = missing + " (last observed waiting to be scheduled): " + deadline
+	tests := []struct {
+		name        string
+		observePod  bool
+		nodeName    string
+		boundName   *string
+		wantMessage string
+	}{
+		{name: "last seen unscheduled", observePod: true, wantMessage: waiting},
+		{name: "last seen unscheduled with an empty binding", observePod: true, boundName: ptr.To(""), wantMessage: waiting},
+		{name: "already bound to content", observePod: true, nodeName: "node-a", wantMessage: deadline},
+		{name: "never observed", wantMessage: missing + ": " + deadline},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snap := makeSnapshotForReconcile()
+			snap.Status.BoundPodSnapshotContentName = tt.boundName
+			r := makeSnapshotReconciler(snapshotReconcilerScheme(), snap)
+			if tt.observePod {
+				pod := scheduledPod()
+				pod.Spec.NodeName = tt.nodeName
+				require.NoError(t, r.Create(t.Context(), pod))
+				reconcileSnapshot(t, r, snap.Name)
+				require.NoError(t, r.Delete(t.Context(), pod))
+			}
+			reconcileSnapshot(t, r, snap.Name)
+			require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(snap), snap))
+			failed := meta.FindStatusCondition(snap.Status.Conditions, snapshotv1alpha1.PodSnapshotConditionFailed)
+			require.NotNil(t, failed)
+			require.Equal(t, podSnapshotReasonSourcePodNotFound, failed.Reason)
+
+			job := &batchv1.Job{}
+			setJobFailureCondition(job, batchv1.JobFailed, batchv1.JobReasonDeadlineExceeded, "Job was active longer than specified deadline")
+			failure := snapshotJobTerminalFailure(job, snap)
+			require.NotNil(t, failure)
+			assert.Equal(t, snapshotv1alpha1.ReasonDeadlineExceeded, failure.reason)
+			assert.EqualError(t, failure.cause, tt.wantMessage)
 		})
 	}
 }
@@ -166,7 +204,7 @@ func TestSnapshotJobReconcileCompletionGate(t *testing.T) {
 		s := snapshotJobReconcilerScheme()
 		sj := minimalSnapshotJob()
 		sj.UID = types.UID("sj-uid")
-		job, err := buildSourceJob(sj)
+		job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 		require.NoError(t, err)
 		require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 		pod := sourcePodForJob(job)
@@ -193,7 +231,7 @@ func TestSnapshotJobReconcileCompletionGate(t *testing.T) {
 		s := snapshotJobReconcilerScheme()
 		sj := minimalSnapshotJob()
 		sj.UID = types.UID("sj-uid")
-		job, err := buildSourceJob(sj)
+		job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 		require.NoError(t, err)
 		require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 		completeJob(job)
@@ -225,7 +263,7 @@ func TestSnapshotJobReconcileCompletionGate(t *testing.T) {
 		s := snapshotJobReconcilerScheme()
 		sj := minimalSnapshotJob()
 		sj.UID = types.UID("sj-uid")
-		job, err := buildSourceJob(sj)
+		job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 		require.NoError(t, err)
 		require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 		job.UID = types.UID("source-job-uid")
@@ -287,7 +325,7 @@ func TestSnapshotJobReconcileCompletedJobWithMissingSourcePodFailsWithoutPolling
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	completeJob(job)
@@ -309,7 +347,7 @@ func TestSnapshotJobReconcileCompletedJobWithRetainedPodFailsWithoutCreatingCapt
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	completeJob(job)
@@ -339,7 +377,7 @@ func TestSnapshotJobReconcileCompletedJobConfirmsCaptureAbsenceAuthoritatively(t
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	completeJob(job)
@@ -368,7 +406,7 @@ func TestSnapshotJobReconcileCaptureSuccessOverridesJobFailure(t *testing.T) {
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	job.Status.Ready = ptr.To(int32(1))
@@ -411,7 +449,7 @@ func helperSnapshotJob(t *testing.T, s *runtime.Scheme, helperState corev1.Conta
 	sj.UID = types.UID("sj-uid")
 	sj.Spec.PodTemplate.Spec.Containers = append(sj.Spec.PodTemplate.Spec.Containers,
 		corev1.Container{Name: "helper", Image: "test:latest"})
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	pod := sourcePodForJob(job)
@@ -546,7 +584,7 @@ func sidecarSnapshotJob(t *testing.T, s *runtime.Scheme, sidecarState *corev1.Co
 	always := corev1.ContainerRestartPolicyAlways
 	sj.Spec.PodTemplate.Spec.InitContainers = append(sj.Spec.PodTemplate.Spec.InitContainers,
 		corev1.Container{Name: "sidecar", Image: "test:latest", RestartPolicy: &always})
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	pod := sourcePodForJob(job)
@@ -668,7 +706,7 @@ func TestSnapshotJobReconcileReadyCaptureWithDeadlineFails(t *testing.T) {
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	pod := sourcePodForJob(job)
@@ -691,7 +729,7 @@ func TestSnapshotJobReconcileCapturedKeepsCaptureReasonUnderDeadline(t *testing.
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	pod := sourcePodForJob(job)
@@ -769,7 +807,7 @@ func TestSnapshotJobReconcileWaitsForCaptureWhenJobFailsDuringPendingCapture(t *
 			s := snapshotJobReconcilerScheme()
 			sj := minimalSnapshotJob()
 			sj.UID = types.UID("sj-uid")
-			job, err := buildSourceJob(sj)
+			job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 			require.NoError(t, err)
 			require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 			pod := sourcePodForJob(job)
@@ -824,7 +862,7 @@ func TestSnapshotJobReconcileDeadlineExceeded(t *testing.T) {
 			s := snapshotJobReconcilerScheme()
 			sj := minimalSnapshotJob()
 			sj.UID = types.UID("sj-uid")
-			job, err := buildSourceJob(sj)
+			job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 			require.NoError(t, err)
 			require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 			setJobFailureCondition(job, conditionType, batchv1.JobReasonDeadlineExceeded, "Job was active longer than specified deadline")
@@ -890,7 +928,7 @@ func TestSnapshotJobReconcileFailedPodSnapshotAndDeletedJobUsesJobDeleted(t *tes
 	sj.Status.PodSnapshotName = sj.Name
 	sj.Status.PodSnapshotUID = types.UID("pod-snapshot-uid")
 
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	job.UID = sj.Status.SourceJobUID
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
@@ -930,7 +968,7 @@ func TestSnapshotJobReconcileReadyCaptureStaysJobDeletedWhenJobGone(t *testing.T
 	sj.Status.PodSnapshotName = sj.Name
 	sj.Status.PodSnapshotUID = types.UID("pod-snapshot-uid")
 
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	pod := sourcePodForJob(job)
 	snap := readySnapshot(t, sj, pod)
@@ -962,7 +1000,7 @@ func TestSnapshotJobReconcilePendingCaptureStaysJobDeletedWhenJobGone(t *testing
 	sj.Status.PodSnapshotName = sj.Name
 	sj.Status.PodSnapshotUID = types.UID("pod-snapshot-uid")
 
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	pod := sourcePodForJob(job)
 	snap, err := buildPodSnapshot(sj, pod) // pending: no capture result
@@ -987,7 +1025,7 @@ func TestSnapshotJobReconcilePodSnapshotNameConflict(t *testing.T) {
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	pod := sourcePodForJob(job)
@@ -1044,7 +1082,7 @@ func TestSnapshotJobReconcilePodSnapshotFailedReasonIsBindStage(t *testing.T) {
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	pod := sourcePodForJob(job)
@@ -1076,7 +1114,7 @@ func TestSnapshotJobReconcileCompletedRetriesCleanupUntilJobGone(t *testing.T) {
 	meta.SetStatusCondition(&sj.Status.Conditions, metav1.Condition{
 		Type: snapshotv1alpha1.SnapshotJobConditionCompleted, Status: metav1.ConditionTrue, Reason: snapshotv1alpha1.ReasonJobCompleted,
 	})
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	job.UID = types.UID("source-job-uid")
@@ -1105,7 +1143,7 @@ func TestSnapshotJobReconcileFailedNeverDeletesTheJob(t *testing.T) {
 	meta.SetStatusCondition(&sj.Status.Conditions, metav1.Condition{
 		Type: snapshotv1alpha1.SnapshotJobConditionFailed, Status: metav1.ConditionTrue, Reason: snapshotv1alpha1.ReasonJobFailed,
 	})
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 
@@ -1129,7 +1167,7 @@ func TestSnapshotJobReconcileCompletionDoesNotDeleteReplacementJob(t *testing.T)
 		Reason: snapshotv1alpha1.ReasonJobCompleted,
 	})
 
-	replacement, err := buildSourceJob(sj)
+	replacement, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, replacement, s))
 	replacement.UID = types.UID("replacement-job-uid")
@@ -1147,7 +1185,7 @@ func TestSnapshotJobReconcileCompletionPersistsStatusBeforeDeleting(t *testing.T
 	s := snapshotJobReconcilerScheme()
 	sj := minimalSnapshotJob()
 	sj.UID = types.UID("sj-uid")
-	job, err := buildSourceJob(sj)
+	job, err := buildSourceJob(sj, podcontract.DefaultSeccompLocalhostProfile)
 	require.NoError(t, err)
 	require.NoError(t, controllerutil.SetControllerReference(sj, job, s))
 	completeJob(job)

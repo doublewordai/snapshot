@@ -321,7 +321,6 @@ node agent images are built from a commit of this repo's `main`.
   provider-local runtime, provenance admission, remote cleanup delegation,
   projected credentials and webhook startup fixes. Remote agents still require
   legacy content without `spec.storage`; artifact-addressed content is refused.
-- `vendor/agent-cluster-dns`: use `ClusterFirstWithHostNet` for the node agent.
 - `vendor/certifi-e2e`: preserve the merged certifi 2026.10.19 lockfile update.
 - `vendor/certifi-benchmarks`: preserve the merged certifi 2026.10.18 update.
 - `fix/fleet-provenance-bindings`: bind provider and consumer namespaces to
@@ -336,14 +335,15 @@ node agent images are built from a commit of this repo's `main`.
 - `upstream-pr/checkpoint-size-summary`: name the source Pod and the bytes a
   checkpoint saved (host, GPU and total) in the agent's checkpoint timing
   summary.
-- `upstream-pr/deadline-unscheduled-message`: say when a SnapshotJob's
-  deadline expired before its source Pod was ever scheduled.
 - `upstream-pr/criu-stats-summary`: add CRIU's own dump and restore statistics,
   the GPU bytes PageBroker restored, the bytes it staged and the checkpoint's
   source to the agent's timing summaries, log each restored Pod's time to
   Ready, and let CRIU compress memory pages when `config.criu.compress` is set.
 - `upstream-pr/criu-lz4`: build the agent image's CRIU with LZ4, so
   `config.criu.compress` works.
+
+Upstream now supplies the agent's cluster DNS policy and the SnapshotJob
+diagnostic for an unscheduled source Pod.
 
 The previous MIG refusal and staging-cap backports are now in upstream and
 are not replayed. Their fork-specific safety follow-ups remain in the stack.

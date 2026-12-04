@@ -83,7 +83,7 @@ func KubeletPodsDir(kubeletRootDir string) string {
 // also checks containerName, which callers open inside it.
 func podControlVolumeDir(podsDir, podUID, containerName string) (string, error) {
 	for _, part := range []string{podUID, containerName} {
-		if part == "" || part != filepath.Base(part) || part == ".." {
+		if part == "" || part == "." || part != filepath.Base(part) || part == ".." {
 			return "", fmt.Errorf("invalid control directory part %q", part)
 		}
 	}
@@ -193,25 +193,43 @@ func ControlSentinelExists(hostPID int, name string) (bool, error) {
 }
 
 func controlSentinelExists(procRoot string, hostPID int, name string) (bool, error) {
-	if name == "" || name != filepath.Base(name) || name == ".." {
-		return false, fmt.Errorf("invalid control sentinel name %q", name)
-	}
 	dir, err := openContainerControlDir(procRoot, hostPID)
 	if err != nil {
 		return false, fmt.Errorf("control sentinel %q: %w", name, err)
 	}
 	defer dir.Close()
-	var st unix.Stat_t
-	if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return false, nil
+	return controlSentinelExistsAt(dir, name)
+}
+
+// PodControlSentinelExists checks the named files in the physical Pod's control volume.
+func PodControlSentinelExists(kubeletRootDir, podUID, containerName string, names ...string) (bool, error) {
+	dir, err := OpenPodControlDir(kubeletRootDir, podUID, containerName)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+	return controlSentinelExistsAt(dir, names...)
+}
+
+func controlSentinelExistsAt(dir *os.File, names ...string) (bool, error) {
+	for _, name := range names {
+		if name == "" || name != filepath.Base(name) || name == ".." {
+			return false, fmt.Errorf("invalid control sentinel name %q", name)
 		}
-		return false, fmt.Errorf("stat control sentinel %s in %s: %w", name, dir.Name(), err)
+		var st unix.Stat_t
+		err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+		if errors.Is(err, unix.ENOENT) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("stat control sentinel %s in %s: %w", name, dir.Name(), err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
+			return false, fmt.Errorf("control sentinel %s in %s is not a regular file", name, dir.Name())
+		}
+		return true, nil
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return false, fmt.Errorf("control sentinel %s in %s is not a regular file", name, dir.Name())
-	}
-	return true, nil
+	return false, nil
 }
 
 // RemoveControlSentinel removes a sentinel from the snapshot-control mount at
