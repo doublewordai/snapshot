@@ -200,6 +200,14 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 		}
 		pod = local
 	}
+	// The choice above can change while a dump runs, and two dumps of one container fail both.
+	claim := string(pod.UID) + "/" + containerName
+	if holder, held := w.capturingContainers.LoadOrStore(claim, content.Name); held {
+		logger.V(1).Info("Another work order is checkpointing this target container",
+			"pod", pod.Name, "container", containerName, "owner", holder)
+		return nil
+	}
+	defer w.capturingContainers.Delete(claim)
 
 	probe := findCheckpointReadinessProbe(content, containerName)
 	resumeSource := probe != nil && probe.ResumeSource
