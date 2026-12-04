@@ -31,6 +31,7 @@ import (
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/executor"
 	"github.com/ai-dynamo/snapshot/agent/internal/pagebroker"
 	snapshottypes "github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/api/podcontract"
@@ -153,8 +154,9 @@ func makeNodeController(t *testing.T, fc *fakeCheckpointer, objs ...client.Objec
 	t.Helper()
 	s := contentScheme(t)
 	w := &NodeController{
-		config:    &snapshottypes.AgentConfig{NodeName: "node-a", Storage: snapshottypes.StorageSpec{Type: "pvc", BasePath: t.TempDir()}},
-		clientset: k8sfake.NewClientset(),
+		servingSpaceFn: executor.CheckServingCaptureSpace,
+		config:         &snapshottypes.AgentConfig{NodeName: "node-a", Storage: snapshottypes.StorageSpec{Type: "pvc", BasePath: t.TempDir()}},
+		clientset:      k8sfake.NewClientset(),
 		client: crfake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
 			WithStatusSubresource(&snapshotv1alpha1.PodSnapshotContent{}).Build(),
 		runtime:      &fakeRuntime{},

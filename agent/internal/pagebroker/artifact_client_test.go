@@ -86,6 +86,22 @@ func sendResponse(connection net.Conn, response *Response) error {
 	return writeMessage(connection, message)
 }
 
+func TestCheckpointBudgetRequiresBrokerAcknowledgement(t *testing.T) {
+	target := &ArtifactTarget{StoreId: testPublication().GetStoreId(), Artifact: &ArtifactIdentity{ArtifactUid: "content-1", ContainerName: "main"}}
+	for _, ack := range []uint64{0, 8192} {
+		c := artifactTestServer(t, func(conn net.Conn, request *Request) error {
+			if request.GetPrepareStagedCheckpoint().GetReserveBytes() != 8192 {
+				return fmt.Errorf("missing checkpoint budget")
+			}
+			return sendResponse(conn, replyFor(request, &Response_StagedCheckpointDirectory{StagedCheckpointDirectory: &StagedCheckpointDirectory{ImageDirectory: proto.String("/staged"), ReservedBytes: ack}}))
+		})
+		dir, err := c.PrepareArtifactCheckpoint(t.Context(), "tx", target, nil, 8192)
+		if ack == 0 && err == nil || ack != 0 && (err != nil || dir != "/staged") {
+			t.Fatalf("ack %d: directory %q, error %v", ack, dir, err)
+		}
+	}
+}
+
 func TestArtifactAndLegacySelectors(t *testing.T) {
 	artifact := testPublication()
 	target := &ArtifactTarget{StoreId: artifact.StoreId, Artifact: &ArtifactIdentity{ArtifactUid: "content-1", ContainerName: "main"}}
@@ -97,7 +113,7 @@ func TestArtifactAndLegacySelectors(t *testing.T) {
 	}{
 		{"artifact checkpoint", &Request_PrepareStagedCheckpoint{PrepareStagedCheckpoint: &PrepareStagedCheckpointRequest{Selector: &PrepareStagedCheckpointRequest_Target{Target: target}}},
 			func(c Client, ctx context.Context) (string, error) {
-				return c.PrepareArtifactCheckpoint(ctx, "tx", target, nil)
+				return c.PrepareArtifactCheckpoint(ctx, "tx", target, nil, 0)
 			},
 			&Response_StagedCheckpointDirectory{StagedCheckpointDirectory: &StagedCheckpointDirectory{ImageDirectory: proto.String("/staging/checkpoint/tx")}}},
 		{"artifact restore", &Request_StagedRestore{StagedRestore: &StagedRestoreRequest{Selector: &StagedRestoreRequest_Artifact{Artifact: artifact}}},
@@ -119,7 +135,7 @@ func TestArtifactAndLegacySelectors(t *testing.T) {
 			&Response_GetArtifactMetadataComplete{GetArtifactMetadataComplete: &GetArtifactMetadataComplete{ManifestDirectory: "/staging/metadata/tx", Artifact: artifact}}},
 		{"legacy checkpoint", &Request_PrepareStagedCheckpoint{PrepareStagedCheckpoint: &PrepareStagedCheckpointRequest{Selector: &PrepareStagedCheckpointRequest_Destination{Destination: filesystem("/checkpoints/destination")}, IoEngine: posixCopy()}},
 			func(c Client, ctx context.Context) (string, error) {
-				return c.PrepareCheckpoint(ctx, "tx", "/checkpoints/destination")
+				return c.PrepareCheckpoint(ctx, "tx", "/checkpoints/destination", 0)
 			},
 			&Response_StagedCheckpointDirectory{StagedCheckpointDirectory: &StagedCheckpointDirectory{ImageDirectory: proto.String("/staging/checkpoint/tx")}}},
 		{"legacy restore", &Request_StagedRestore{StagedRestore: &StagedRestoreRequest{Selector: &StagedRestoreRequest_Source{Source: filesystem("/checkpoints/source")}, IoEngine: posixCopy()}},
@@ -349,7 +365,7 @@ func TestArtifactRequestsValidateBeforeConnecting(t *testing.T) {
 		}
 	}
 	for _, target := range []*ArtifactTarget{nil, {}, {StoreId: "store"}, {StoreId: "store", Artifact: &ArtifactIdentity{ArtifactUid: "uid"}}} {
-		_, err := client.PrepareArtifactCheckpoint(ctx, "tx", target, nil)
+		_, err := client.PrepareArtifactCheckpoint(ctx, "tx", target, nil, 0)
 		if err == nil || isTransportError(err) {
 			t.Fatalf("invalid target: %v", err)
 		}

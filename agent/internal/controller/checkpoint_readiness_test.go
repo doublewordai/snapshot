@@ -174,6 +174,8 @@ func TestServingSourceRequestsCaptureDuringWarmup(t *testing.T) {
 		CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
 		PeriodSeconds:                   1,
 	}, nil)
+	// This case exercises the offer protocol on a node with sufficient disk.
+	h.w.servingSpaceFn = func(string, string, bool) error { return nil }
 	writes := 0
 	h.w.writePodControlSentinelFn = func(podUID, container, name string, contents []byte) error {
 		writes++

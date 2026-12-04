@@ -219,6 +219,10 @@ commit-level history for each release is on its
 
 ### Fixed
 
+- Serving-worker checkpoints on filesystem stores write directly to the store
+  and check available space before requesting capture. Staged captures reserve
+  their budget before suspension. See [Configure Storage](docs/operate/configure-storage.md#size-the-staging-volume).
+
 - GPU discovery no longer rejects marker-directory `NVIDIA_VISIBLE_DEVICES`
   values used by the NVIDIA device plugin's `volume-mounts` strategy. See
   [Checkpoint troubleshooting](docs/troubleshooting/checkpoints.md#inspecting-source-container).
