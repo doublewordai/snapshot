@@ -80,6 +80,17 @@ pub enum ExportMetadata {
 pub fn request_export(
     allocation: AllocationReference,
     serving_pid: NamespacePid,
+) -> Result<(OwnedFd, ExportMetadata)> {
+    fetch_export(allocation, serving_pid).map_err(|source| CoreError::PeerExport {
+        serving_pid,
+        requester_pid: std::process::id(),
+        source,
+    })
+}
+
+fn fetch_export(
+    allocation: AllocationReference,
+    serving_pid: NamespacePid,
 ) -> protocol::Result<(OwnedFd, ExportMetadata)> {
     if serving_pid == 0 {
         return Err(Error::Invalid("invalid export namespace PID"));
@@ -452,8 +463,7 @@ pub(crate) fn import_reference(
         match memblock {
             Memblock::Unicast(allocation) => {
                 if allocation.driver.is_none() {
-                    let (raw, metadata) = request_export(reference, reference.creator_pid)
-                        .map_err(CoreError::PeerExport)?;
+                    let (raw, metadata) = request_export(reference, reference.creator_pid)?;
                     if !matches!(metadata, ExportMetadata::Unicast { size, .. } if size == allocation.size)
                     {
                         return Err(CoreError::from(CUDA_ERROR_INVALID_HANDLE));
@@ -476,8 +486,7 @@ pub(crate) fn import_reference(
     // The EXPORT service uses the export cache without locking ProcessState, so a
     // request within this process can complete while its caller holds the allocation
     // metadata lock.
-    let (raw, metadata) =
-        request_export(reference, reference.creator_pid).map_err(CoreError::PeerExport)?;
+    let (raw, metadata) = request_export(reference, reference.creator_pid)?;
     let (size, location) = match metadata {
         ExportMetadata::Unicast { size, location } => (size, location),
         ExportMetadata::Multicast(properties) => {
@@ -533,6 +542,23 @@ mod codec_tests {
     use std::fs::File;
     use std::io::Write;
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn export_error_identifies_the_requested_peer() {
+        let allocation = AllocationReference {
+            creator_pid: 7,
+            id: [3; 16],
+        };
+        let error = request_export(allocation, 0).unwrap_err();
+        assert!(matches!(
+            error,
+            CoreError::PeerExport {
+                serving_pid: 0,
+                requester_pid,
+                source: Error::Invalid("invalid export namespace PID"),
+            } if requester_pid == std::process::id()
+        ));
+    }
 
     fn handle_file(bytes: &[u8]) -> File {
         let fd = memfd_create(c"test-shareable-handle", MemfdFlags::CLOEXEC).unwrap();

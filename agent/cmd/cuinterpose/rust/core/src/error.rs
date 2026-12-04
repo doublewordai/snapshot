@@ -17,8 +17,13 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
-    #[error("peer export: {0}")]
-    PeerExport(#[source] cuinterpose_protocol::Error),
+    #[error("peer export from PID {serving_pid} requested by PID {requester_pid}: {source}")]
+    PeerExport {
+        serving_pid: cuinterpose_protocol::NamespacePid,
+        requester_pid: cuinterpose_protocol::NamespacePid,
+        #[source]
+        source: cuinterpose_protocol::Error,
+    },
     #[error("lifecycle out of order: expected {expected:?}, actual {actual:?}")]
     OutOfOrder { expected: Phase, actual: Phase },
     #[error("{handles} foreign allocation handles and {mappings} foreign mappings are still held")]
