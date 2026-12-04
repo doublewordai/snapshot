@@ -100,7 +100,8 @@ class Broker {
   bool stopping_ = false;
   std::mutex terminal_transactions_mutex_;
   std::deque<TerminalTransaction> terminal_transactions_;
-  uintmax_t reserved_staging_bytes_ = 0;
+  // May outlive the broker while a caller holds a transaction.
+  std::shared_ptr<std::atomic<uintmax_t>> reserved_staging_bytes_ = std::make_shared<std::atomic<uintmax_t>>(0);
   Clock now_ = [] { return std::chrono::steady_clock::now(); };
 };
 }  // namespace snapshot::pagebroker

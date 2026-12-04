@@ -419,7 +419,7 @@ func TestImageDirectoryResponses(t *testing.T) {
 			return &Response_StagedRestoreDirectory{StagedRestoreDirectory: &StagedRestoreDirectory{ImageDirectory: &directory}}
 		}},
 		{"checkpoint", func(c Client, ctx context.Context) (string, error) {
-			return c.PrepareCheckpoint(ctx, "transaction", "/checkpoints/destination")
+			return c.PrepareCheckpoint(ctx, "transaction", "/checkpoints/destination", 0)
 		}, func(directory string) isResponse_Result {
 			return &Response_StagedCheckpointDirectory{StagedCheckpointDirectory: &StagedCheckpointDirectory{ImageDirectory: &directory}}
 		}},

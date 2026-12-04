@@ -998,7 +998,9 @@ type PrepareStagedCheckpointRequest struct {
 	//	*PrepareStagedCheckpointRequest_Target
 	Selector isPrepareStagedCheckpointRequest_Selector `protobuf_oneof:"selector"`
 	// Required for legacy destination; optional with target (configured engine by default).
-	IoEngine      *IOEngine `protobuf:"bytes,2,opt,name=io_engine,json=ioEngine,proto3" json:"io_engine,omitempty"`
+	IoEngine *IOEngine `protobuf:"bytes,2,opt,name=io_engine,json=ioEngine,proto3" json:"io_engine,omitempty"`
+	// Capture budget held through staging cleanup. Zero uses ordinary admission.
+	ReserveBytes  uint64 `protobuf:"varint,4,opt,name=reserve_bytes,json=reserveBytes,proto3" json:"reserve_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1063,6 +1065,13 @@ func (x *PrepareStagedCheckpointRequest) GetIoEngine() *IOEngine {
 		return x.IoEngine
 	}
 	return nil
+}
+
+func (x *PrepareStagedCheckpointRequest) GetReserveBytes() uint64 {
+	if x != nil {
+		return x.ReserveBytes
+	}
+	return 0
 }
 
 type isPrepareStagedCheckpointRequest_Selector interface {
@@ -1822,8 +1831,10 @@ func (x *GpuComplete) GetParticipants() []*GpuParticipantResult {
 type StagedCheckpointDirectory struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	ImageDirectory *string                `protobuf:"bytes,1,opt,name=image_directory,json=imageDirectory,proto3,oneof" json:"image_directory,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Confirms the requested budget was admitted, including with mixed agent versions.
+	ReservedBytes uint64 `protobuf:"varint,2,opt,name=reserved_bytes,json=reservedBytes,proto3" json:"reserved_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StagedCheckpointDirectory) Reset() {
@@ -1861,6 +1872,13 @@ func (x *StagedCheckpointDirectory) GetImageDirectory() string {
 		return *x.ImageDirectory
 	}
 	return ""
+}
+
+func (x *StagedCheckpointDirectory) GetReservedBytes() uint64 {
+	if x != nil {
+		return x.ReservedBytes
+	}
+	return 0
 }
 
 type CommitComplete struct {
@@ -2434,11 +2452,12 @@ const file_v1_pagebroker_proto_rawDesc = "" +
 	"\bselector\"\x95\x01\n" +
 	"\x14DirectRestoreRequest\x12>\n" +
 	"\x06source\x18\x01 \x01(\v2&.snapshot.pagebroker.v1.StorageBackendR\x06source\x12=\n" +
-	"\tio_engine\x18\x02 \x01(\v2 .snapshot.pagebroker.v1.IOEngineR\bioEngine\"\xf9\x01\n" +
+	"\tio_engine\x18\x02 \x01(\v2 .snapshot.pagebroker.v1.IOEngineR\bioEngine\"\x9e\x02\n" +
 	"\x1ePrepareStagedCheckpointRequest\x12J\n" +
 	"\vdestination\x18\x01 \x01(\v2&.snapshot.pagebroker.v1.StorageBackendH\x00R\vdestination\x12@\n" +
 	"\x06target\x18\x03 \x01(\v2&.snapshot.pagebroker.v1.ArtifactTargetH\x00R\x06target\x12=\n" +
-	"\tio_engine\x18\x02 \x01(\v2 .snapshot.pagebroker.v1.IOEngineR\bioEngineB\n" +
+	"\tio_engine\x18\x02 \x01(\v2 .snapshot.pagebroker.v1.IOEngineR\bioEngine\x12#\n" +
+	"\rreserve_bytes\x18\x04 \x01(\x04R\freserveBytesB\n" +
 	"\n" +
 	"\bselector\"\xb3\x01\n" +
 	"\x1aGetArtifactMetadataRequest\x12G\n" +
@@ -2484,9 +2503,10 @@ const file_v1_pagebroker_proto_rawDesc = "" +
 	"\fcaptured_pid\x18\x01 \x01(\rR\vcapturedPid\x12\x14\n" +
 	"\x05bytes\x18\x02 \x01(\x04R\x05bytes\"_\n" +
 	"\vGpuComplete\x12P\n" +
-	"\fparticipants\x18\x01 \x03(\v2,.snapshot.pagebroker.v1.GpuParticipantResultR\fparticipants\"]\n" +
+	"\fparticipants\x18\x01 \x03(\v2,.snapshot.pagebroker.v1.GpuParticipantResultR\fparticipants\"\x84\x01\n" +
 	"\x19StagedCheckpointDirectory\x12,\n" +
-	"\x0fimage_directory\x18\x01 \x01(\tH\x00R\x0eimageDirectory\x88\x01\x01B\x12\n" +
+	"\x0fimage_directory\x18\x01 \x01(\tH\x00R\x0eimageDirectory\x88\x01\x01\x12%\n" +
+	"\x0ereserved_bytes\x18\x02 \x01(\x04R\rreservedBytesB\x12\n" +
 	"\x10_image_directory\"j\n" +
 	"\x0eCommitComplete\x12X\n" +
 	"\x12published_artifact\x18\x01 \x01(\v2).snapshot.pagebroker.v1.PublishedArtifactR\x11publishedArtifact\"\x93\x01\n" +
