@@ -495,11 +495,19 @@ CUDA processes and device mappings, and it can write artifacts on the shared PVC
 PageBroker adds one memory-backed volume per agent pod, shared by the agent and
 the sidecar:
 
-- **Checkpoint.** By default, CRIU dumps the image into a staging directory on
-  that volume. When the dump succeeds, PageBroker publishes it to the PVC: it
-  renames any previous artifact for the same snapshot aside, then renames
-  the new one into place. The destination path is briefly absent between those
-  two renames. A failed dump is aborted and never touches the PVC. A GPU CustomStorage checkpoint instead writes directly to a temporary directory beside the destination on the PVC; a failed one removes that temporary directory without promoting it, so it still never publishes a completed snapshot, but it does touch the PVC along the way.
+- **Checkpoint.** A serving worker using a filesystem store writes directly
+  into a private directory beside the final snapshot. PageBroker renames it
+  into place on commit. Before requesting the worker's offer and again before
+  claiming it, the agent checks available space against the worker's memory
+  limit, or the node's RAM if the worker has no limit. This includes room for
+  model state that moves to host memory during capture. Other writers can
+  still consume space during the dump.
+- A dedicated capture with a filesystem destination can use RAM staging when
+  the worker has a memory limit and PageBroker reserves the budget. It writes
+  directly to the store when staging cannot fit. GPU CustomStorage writes
+  directly to filesystem stores. Bound object stores require staging. When
+  PageBroker cannot reserve space, the agent declines the capture before
+  suspending the source.
 - **Restore.** By default (`pageBroker.restoreMode: direct`), CRIU restores
   directly from the artifact already on the PVC; nothing is copied into
   staging. Setting `pageBroker.restoreMode: staged` has PageBroker copy the
@@ -524,11 +532,11 @@ The staging volume is RAM, so size the agent pod for it:
 | Value                                | Purpose                                                                                        | Default      |
 |---------------------------------------|--------------------------------------------------------------------------------------------------|--------------|
 | `pageBroker.staging.sizeLimit`       | Cap on the RAM-backed staging volume shared by checkpoint and staged restore; unbounded without it | `56Gi`       |
-| `daemonset.resources.limits.memory`  | Bounds the largest CRIU image, since CRIU writes staging from the agent container         | `64Gi`       |
+| `daemonset.resources.limits.memory`  | Bounds CRIU images written to RAM staging by the agent         | `64Gi`       |
 | `pageBroker.resources.limits.memory` | Bounds staged-restore prefetch, since PageBroker fills staging only in staged restore mode       | `256Gi`      |
 | `pageBroker.resources.requests`      | GPU transfer buffers and process memory; added to the agent's requests when scheduling          | 8 CPU / 32Gi |
 
-To checkpoint workloads whose CPU memory exceeds the defaults, raise the
+For captures that require RAM staging beyond the defaults, raise the
 staging cap and the agent memory limit together, leaving headroom above the
 cap for agent process memory. For example, a 200Gi staging budget with 24Gi
 of headroom:
@@ -552,7 +560,7 @@ Limits are not checked at scheduling time.
 ### Why the Staging Volume Needs a Cap
 
 Staging is an `emptyDir` with `medium: Memory`: a tmpfs living in the node's
-RAM, where a snapshot is written before it is committed to the snapshot store, and where it is prefetched before CRIU restores from it. It is
+RAM used for staged captures and staged restores. It is
 not accounted like a disk. A memory-backed `emptyDir` has no size of its own,
 so **without a `sizeLimit` it grows until the writing container’s cgroup limit
 or the node’s memory runs out, whichever comes first**, and
@@ -563,7 +571,7 @@ Two containers write it, each against its own limit:
 
 | Writer | When | Charged to |
 |---|---|---|
-| agent | checkpoint (CRIU writes the image) | `daemonset.resources.limits.memory` |
+| agent | staged checkpoint (CRIU writes the image) | `daemonset.resources.limits.memory` |
 | PageBroker | staged restore (prefetching the artifact) | `pageBroker.resources.limits.memory` |
 
 One oversized request is enough to exceed a container's limit, and the

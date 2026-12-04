@@ -153,10 +153,15 @@ class BrokerTransferTest : public ::testing::Test, public test::RequestBuilder {
     broker.EraseTransaction(id, transaction);
   }
 
+  uintmax_t ReservedStaging(const Broker& broker)
+  {
+    return broker.reserved_staging_bytes_->load();
+  }
+
   void SetReservedStaging(Broker& broker, uintmax_t bytes)
   {
     std::lock_guard lock(broker.transactions_mutex_);
-    broker.reserved_staging_bytes_ = bytes;
+    *broker.reserved_staging_bytes_ = bytes;
   }
 
   void SetLifetime(Broker& broker, std::chrono::seconds lifetime)

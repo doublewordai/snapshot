@@ -17,7 +17,6 @@ import (
 	criulib "github.com/checkpoint-restore/go-criu/v8"
 	criurpc "github.com/checkpoint-restore/go-criu/v8/rpc"
 	"github.com/go-logr/logr"
-	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
@@ -121,15 +120,12 @@ func versionOrUnknown(ctx context.Context, settings *types.CRIUSettings) string 
 	return version
 }
 
-// withFullDiskErrno re-reports a full staging volume as the errno for it.
-//
-// CRIU surfaces ENOSPC only as message text, so the string is matched here
-// rather than by every caller that needs to tell a full volume from anything else.
+// Preserve the storage errno when CRIU includes only its diagnostic text.
 func withFullDiskErrno(err error) error {
-	if err == nil || !strings.Contains(strings.ToLower(err.Error()), unix.ENOSPC.Error()) {
-		return err
+	if errno := snapshotruntime.FullDiskErrno(err); errno != nil {
+		return errors.Join(err, errno)
 	}
-	return errors.Join(err, unix.ENOSPC)
+	return err
 }
 
 // BuildDumpOptions creates CRIU options from the container snapshot and settings.

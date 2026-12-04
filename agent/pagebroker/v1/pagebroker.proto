@@ -102,6 +102,8 @@ message PrepareStagedCheckpointRequest
   }
   // Required for legacy destination; optional with target (configured engine by default).
   IOEngine io_engine = 2;
+  // Capture budget held through staging cleanup. Zero uses ordinary admission.
+  uint64 reserve_bytes = 4;
 }
 // Fetch manifest.yaml for one publication into private shared staging.
 // Snapshot interprets the manifest. Payload integrity is not verified.
@@ -188,6 +190,8 @@ message GpuComplete { repeated GpuParticipantResult participants = 1; }
 message StagedCheckpointDirectory
 {
   optional string image_directory = 1;
+  // Confirms the requested budget was admitted, including with mixed agent versions.
+  uint64 reserved_bytes = 2;
 }
 message CommitComplete
 {

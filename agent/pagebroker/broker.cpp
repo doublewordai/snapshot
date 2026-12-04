@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -418,9 +419,10 @@ bool
 Broker::ReserveStaging(uintmax_t bytes)
 {
   std::lock_guard lock(transactions_mutex_);
-  if (!HasAvailableSpace(staging_root_, bytes + reserved_staging_bytes_))
+  const auto held = reserved_staging_bytes_->load();
+  if (bytes > std::numeric_limits<uintmax_t>::max() - held || !HasAvailableSpace(staging_root_, held + bytes))
     return false;
-  reserved_staging_bytes_ += bytes;
+  *reserved_staging_bytes_ += bytes;
   return true;
 }
 
@@ -428,7 +430,7 @@ void
 Broker::ReleaseStaging(uintmax_t bytes)
 {
   std::lock_guard lock(transactions_mutex_);
-  reserved_staging_bytes_ -= bytes;
+  *reserved_staging_bytes_ -= bytes;
 }
 
 Response
@@ -670,6 +672,7 @@ Broker::StageCheckpoint(const Request& request, const StorageBackend& destinatio
       const PublishedArtifact* artifact)
 {
   const bool direct = request.has_prepare_direct_checkpoint();
+  const uint64_t budget = request.prepare_staged_checkpoint().reserve_bytes();
   const auto mode = direct ? TransferMode::Direct : TransferMode::Staged;
   const Path staging_directory = TransactionDirectory(staging_root_ / kCheckpointStagingDirectory, request.transaction_id());
   Path output = staging_directory;
@@ -691,7 +694,12 @@ Broker::StageCheckpoint(const Request& request, const StorageBackend& destinatio
     bool owned = false;
     try {
       // Admission precedes backend I/O; cleanup ownership starts only after mkdir succeeds.
-      transaction->PrepareTransfer(direct ? nullptr : resources_, kCheckpointAdmissionBytes, artifact, lifetime_);
+      transaction->PrepareTransfer(direct ? nullptr : resources_, std::max<uintmax_t>(kCheckpointAdmissionBytes, budget), artifact, lifetime_);
+      if (budget) {
+        if (!ReserveStaging(budget))
+          throw TransferError(Failure::INSUFFICIENT_STORAGE, "insufficient capacity for checkpoint staging budget");
+        transaction->HoldStaging(reserved_staging_bytes_, budget);
+      }
       transaction->set_state(Transaction::State::PREPARING);
       transaction->cancellation().ThrowIfCancelled();
       output = engine.PrepareCheckpoint(destination, staging_directory, request.transaction_id(), mode,
@@ -729,8 +737,11 @@ Broker::StageCheckpoint(const Request& request, const StorageBackend& destinatio
   auto response = Reply(request);
   if (direct)
     response.mutable_direct_checkpoint_directory()->set_image_directory(output.string());
-  else
-    response.mutable_staged_checkpoint_directory()->set_image_directory(output.string());
+  else {
+    auto* staged = response.mutable_staged_checkpoint_directory();
+    staged->set_image_directory(output.string());
+    staged->set_reserved_bytes(budget);
+  }
   return response;
 }
 

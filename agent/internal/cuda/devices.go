@@ -6,6 +6,7 @@ package cuda
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,40 @@ import (
 
 	"github.com/ai-dynamo/snapshot/api/compat"
 )
+
+// DeviceMemoryCapacity budgets CustomStorage output for the allocated
+// GPUs. Match every UUID so a partial inventory cannot admit an oversized job.
+func DeviceMemoryCapacity(ctx context.Context, devices []string) (uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, nvidiaSMITimeout)
+	defer cancel()
+	if len(devices) == 0 {
+		return 0, fmt.Errorf("cannot budget CUDA staging without device UUIDs")
+	}
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "-i", strings.Join(devices, ","),
+		"--query-gpu=uuid,memory.total", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return 0, fmt.Errorf("query CUDA staging capacity: %w", err)
+	}
+	remaining := make(map[string]bool, len(devices))
+	for _, uuid := range devices {
+		remaining[uuid] = true
+	}
+	var total uint64
+	for row := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		uuid, value, ok := strings.Cut(row, ",")
+		uuid = strings.TrimSpace(uuid)
+		mib, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if !ok || !remaining[uuid] || err != nil || mib == 0 || mib > (math.MaxUint64-total)>>20 {
+			return 0, fmt.Errorf("invalid GPU memory inventory row %q", row)
+		}
+		delete(remaining, uuid)
+		total += mib << 20
+	}
+	if len(remaining) != 0 {
+		return 0, fmt.Errorf("GPU memory inventory omitted %d allocated devices", len(remaining))
+	}
+	return total, nil
+}
 
 // resolveSelectedGPUs resolves host indices (not CUDA ordinals), preserving list
 // order. One deadline covers all lookups, including model/driver metadata.
