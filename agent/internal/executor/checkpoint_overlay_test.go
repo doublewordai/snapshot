@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/checkpoint-restore/go-criu/v8/crit"
 	criu_core "github.com/checkpoint-restore/go-criu/v8/crit/images/criu-core"
 	"github.com/checkpoint-restore/go-criu/v8/crit/images/fdinfo"
@@ -45,6 +47,16 @@ func TestCaptureOverlayFailsWhenTheDumpCannotBeRead(t *testing.T) {
 	require.ErrorContains(t, err, "read the files the dump references")
 	require.ErrorContains(t, err, "files.img")
 	assert.NoFileExists(t, filepath.Join(checkpointDir, "rootfs-diff.tar"))
+}
+
+func TestOverlayCannotPublishAfterArchiveRunsOutOfSpace(t *testing.T) {
+	upper, images, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	writeOverlayTestDump(t, images)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\necho 'tar: write error: Disk quota exceeded' >&2\nexit 2\n"), 0700))
+	t.Setenv("PATH", bin)
+	err := captureOverlay(upper, types.OverlayManifest{}, images, logr.Discard())
+	require.ErrorIs(t, withDumpDirectory(err, images), unix.EDQUOT)
+	assert.NoFileExists(t, filepath.Join(images, "rootfs-diff.tar"))
 }
 
 // A file open on a tmpfs at /cache keeps a different upperdir file at the same

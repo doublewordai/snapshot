@@ -15,20 +15,14 @@ const metadataRequestTimeout = 2 * time.Minute
 
 // PrepareArtifactCheckpoint validates a bound destination before capture. A nil
 // engine selects the broker's configured default; it never changes the store.
-func (c Client) PrepareArtifactCheckpoint(ctx context.Context, transactionID string, target *ArtifactTarget, engine *IOEngine) (string, error) {
+func (c Client) PrepareArtifactCheckpoint(ctx context.Context, transactionID string, target *ArtifactTarget, engine *IOEngine, bytes uint64) (string, error) {
 	if err := validateArtifactTarget(target); err != nil {
 		return "", err
 	}
-	response, err := c.request(ctx, transactionID, &Request_PrepareStagedCheckpoint{
-		PrepareStagedCheckpoint: &PrepareStagedCheckpointRequest{
-			Selector: &PrepareStagedCheckpointRequest_Target{Target: target},
-			IoEngine: engine,
-		},
+	return c.prepareStagedCheckpoint(ctx, transactionID, &PrepareStagedCheckpointRequest{
+		Selector: &PrepareStagedCheckpointRequest_Target{Target: target},
+		IoEngine: engine, ReserveBytes: bytes,
 	})
-	if err != nil {
-		return "", err
-	}
-	return imageDirectory(response.GetStagedCheckpointDirectory().GetImageDirectory())
 }
 
 // CommitCheckpoint returns the descriptor of a target-addressed checkpoint,
@@ -70,20 +64,20 @@ func (c Client) StagedArtifactRestore(ctx context.Context, transactionID string,
 
 // PrepareGPUArtifactCheckpoint is PrepareArtifactCheckpoint with the broker pidfd
 // and CustomStorage execution a GPU capture needs.
-func (c Client) PrepareGPUArtifactCheckpoint(ctx context.Context, transactionID string, target *ArtifactTarget, engine *IOEngine, gpuContext *GpuContext) (string, *CustomStorageExecution, error) {
+func (c Client) PrepareGPUArtifactCheckpoint(ctx context.Context, transactionID string, target *ArtifactTarget, engine *IOEngine, gpuContext *GpuContext, budget uint64) (string, *CustomStorageExecution, error) {
 	if err := validateArtifactTarget(target); err != nil {
 		return "", nil, err
 	}
 	response, execution, err := c.prepareGPUExecution(ctx, transactionID, gpuContext, &Request_PrepareStagedCheckpoint{
 		PrepareStagedCheckpoint: &PrepareStagedCheckpointRequest{
 			Selector: &PrepareStagedCheckpointRequest_Target{Target: target},
-			IoEngine: engine,
+			IoEngine: engine, ReserveBytes: budget,
 		},
 	})
 	if err != nil {
 		return "", nil, err
 	}
-	directory, err := imageDirectory(response.GetStagedCheckpointDirectory().GetImageDirectory())
+	directory, err := reservedDirectory(response, budget)
 	if err != nil {
 		execution.Close()
 		return "", nil, err

@@ -48,17 +48,28 @@ func (c Client) StagedRestore(ctx context.Context, transactionID, source string)
 	return imageDirectory(response.GetStagedRestoreDirectory().GetImageDirectory())
 }
 
-func (c Client) PrepareCheckpoint(ctx context.Context, transactionID, destination string) (string, error) {
-	response, err := c.request(ctx, transactionID, &Request_PrepareStagedCheckpoint{
-		PrepareStagedCheckpoint: &PrepareStagedCheckpointRequest{
-			Selector: &PrepareStagedCheckpointRequest_Destination{Destination: filesystem(destination)},
-			IoEngine: posixCopy(),
-		},
+// PrepareCheckpoint holds the requested bytes until the staged capture is cleaned up.
+func (c Client) PrepareCheckpoint(ctx context.Context, transactionID, destination string, bytes uint64) (string, error) {
+	return c.prepareStagedCheckpoint(ctx, transactionID, &PrepareStagedCheckpointRequest{
+		Selector: &PrepareStagedCheckpointRequest_Destination{Destination: filesystem(destination)},
+		IoEngine: posixCopy(), ReserveBytes: bytes,
 	})
+}
+
+func (c Client) prepareStagedCheckpoint(ctx context.Context, transactionID string, prepare *PrepareStagedCheckpointRequest) (string, error) {
+	response, err := c.request(ctx, transactionID, &Request_PrepareStagedCheckpoint{PrepareStagedCheckpoint: prepare})
 	if err != nil {
 		return "", err
 	}
-	return imageDirectory(response.GetStagedCheckpointDirectory().GetImageDirectory())
+	return reservedDirectory(response, prepare.ReserveBytes)
+}
+
+func reservedDirectory(response *Response, bytes uint64) (string, error) {
+	prepared := response.GetStagedCheckpointDirectory()
+	if prepared.GetReservedBytes() != bytes {
+		return "", fmt.Errorf("PageBroker did not reserve the requested %d bytes for staging", bytes)
+	}
+	return imageDirectory(prepared.GetImageDirectory())
 }
 
 // DirectRestore prepares a transaction against the original checkpoint directory.

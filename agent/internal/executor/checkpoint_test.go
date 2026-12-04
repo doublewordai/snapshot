@@ -215,12 +215,123 @@ func waitPageBrokerTest(t *testing.T, result <-chan error) {
 	}
 }
 
+// A definite reservation refusal releases the transaction ID. A transport error
+// has an unknown outcome, so preparing a second destination would be unsafe.
+func TestCheckpointFallsBackOnlyAfterStagingRefusal(t *testing.T) {
+	for _, code := range []pagebroker.Failure_Code{pagebroker.Failure_INSUFFICIENT_STORAGE, pagebroker.Failure_STORAGE_ERROR} {
+		t.Run(code.String(), func(t *testing.T) {
+			listener := listenPageBroker(t)
+			defer listener.Close()
+			broker := pagebroker.Client{ControlSocketPath: listener.Addr().String()}
+			server := make(chan error, 1)
+			go func() {
+				serve := func(staged bool) error {
+					c, err := listener.Accept()
+					if err != nil {
+						return err
+					}
+					defer c.Close()
+					r, err := readPageBrokerTestRequest(c)
+					if err != nil {
+						return err
+					}
+					resp := &pagebroker.Response{}
+					if staged {
+						if r.GetPrepareStagedCheckpoint().GetReserveBytes() != 4096 {
+							return fmt.Errorf("unexpected staging request %v", r)
+						}
+						resp.Result = &pagebroker.Response_Failure{Failure: &pagebroker.Failure{Code: code.Enum()}}
+					} else {
+						if r.GetPrepareDirectCheckpoint().GetDestination().GetFilesystem().GetDirectory() != "/store/checkpoint" {
+							return fmt.Errorf("unexpected direct request %v", r)
+						}
+						resp.Result = &pagebroker.Response_DirectCheckpointDirectory{DirectCheckpointDirectory: &pagebroker.DirectCheckpointDirectory{ImageDirectory: proto.String("/store/private")}}
+					}
+					return replyPageBrokerTest(c, r, resp)
+				}
+				err := serve(true)
+				if err == nil && code == pagebroker.Failure_INSUFFICIENT_STORAGE {
+					err = serve(false)
+				}
+				listener.Close()
+				server <- err
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), pageBrokerTestTimeout)
+			defer cancel()
+			dir, _, staged, err := prepareCheckpointTarget(ctx, broker, "tx", nil, "/store/checkpoint", nil, true, 4096)
+			waitPageBrokerTest(t, server)
+			if code == pagebroker.Failure_INSUFFICIENT_STORAGE {
+				require.NoError(t, err)
+				assert.False(t, staged)
+				assert.Equal(t, "/store/private", dir)
+			} else {
+				require.ErrorContains(t, err, code.String())
+				assert.Empty(t, dir)
+			}
+		})
+	}
+}
+
+func TestServingSpaceRecheckedBeforeClaim(t *testing.T) {
+	listener := listenPageBroker(t)
+	cfg := &types.AgentConfig{Storage: types.StorageSpec{BasePath: t.TempDir()},
+		KubeletRootDir: t.TempDir(), PageBroker: types.PageBrokerSpec{ControlSocketPath: listener.Addr().String()}}
+	req := CheckpointRequest{ContentUID: "content-uid", ContainerName: "main", ResumeSource: true,
+		Pod: compat.Environment{MemoryLimit: "7Ei"}}
+	output := t.TempDir()
+	server := make(chan error, 1)
+	go func() {
+		var tx string
+		for _, phase := range []string{"prepare", "abort"} {
+			c, err := listener.Accept()
+			if err != nil {
+				server <- err
+				return
+			}
+			r, err := readPageBrokerTestRequest(c)
+			resp := &pagebroker.Response{}
+			if err == nil {
+				switch {
+				case phase == "prepare" && r.GetPrepareDirectCheckpoint() != nil:
+					tx = r.GetTransactionId()
+					resp.Result = &pagebroker.Response_DirectCheckpointDirectory{DirectCheckpointDirectory: &pagebroker.DirectCheckpointDirectory{ImageDirectory: &output}}
+				case phase == "abort" && tx != "" && r.GetTransactionId() == tx && r.GetAbort() != nil:
+					resp.Result = &pagebroker.Response_AbortComplete{AbortComplete: &pagebroker.AbortComplete{}}
+				default:
+					err = fmt.Errorf("unexpected %s request %v", phase, r)
+				}
+			}
+			if err == nil {
+				err = replyPageBrokerTest(c, r, resp)
+			}
+			c.Close()
+			if err != nil {
+				server <- err
+				return
+			}
+		}
+		server <- nil
+	}()
+	_, err := checkpoint(t.Context(), nil, logr.Discard(), req, cfg,
+		func(context.Context, snapshotruntime.Runtime, logr.Logger, CheckpointRequest) (*types.CheckpointContainerSnapshot, time.Duration, error) {
+			return &types.CheckpointContainerSnapshot{}, 0, nil
+		})
+	waitPageBrokerTest(t, server)
+	require.ErrorIs(t, err, unix.ENOSPC)
+	require.Equal(t, StepPrepareCheckpoint, StepOf(err))
+	_, suspended := SuspendedSourceOf(err)
+	require.False(t, suspended)
+}
+
 func TestCheckpointPreparationFailure(t *testing.T) {
 	// Supply only inspection data. Preparation and deferred cleanup use the real
 	// client with forced failures. No runtime, CRIU, or GPU execution is tested.
 	workingDirectory := t.TempDir()
 	t.Chdir(workingDirectory)
-	for _, format := range []string{"staged", "custom-storage"} {
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte("#!/bin/sh\necho 'GPU-source, 80'\n"), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, format := range []string{"filesystem", "serving", "custom-storage"} {
 		for _, outcome := range []struct{ preparation, cleanup string }{
 			{"rejected", "confirmed"},
 			{"rejected", "not-found"},
@@ -237,7 +348,7 @@ func TestCheckpointPreparationFailure(t *testing.T) {
 					PageBroker:             types.PageBrokerSpec{ControlSocketPath: listener.Addr().String()},
 					CustomStorageAvailable: format == "custom-storage",
 				}
-				req := CheckpointRequest{ContentUID: "content-uid", ContainerName: "main"}
+				req := CheckpointRequest{ContentUID: "content-uid", ContainerName: "main", ResumeSource: format == "serving"}
 				destination, err := nsmount.ResolveArtifactPath(cfg.Storage.BasePath, req.ContentUID, req.ContainerName)
 				require.NoError(t, err)
 				ctx, cancel := context.WithTimeout(context.Background(), pageBrokerTestTimeout)
@@ -256,10 +367,7 @@ func TestCheckpointPreparationFailure(t *testing.T) {
 					response := &pagebroker.Response{}
 					switch phase {
 					case "prepare":
-						received := request.GetPrepareStagedCheckpoint().GetDestination().GetFilesystem().GetDirectory()
-						if format == "custom-storage" {
-							received = request.GetPrepareDirectCheckpoint().GetDestination().GetFilesystem().GetDirectory()
-						}
+						received := request.GetPrepareDirectCheckpoint().GetDestination().GetFilesystem().GetDirectory()
 						transactionID = request.GetTransactionId()
 						if received != destination || transactionID == "" {
 							return fmt.Errorf("unexpected checkpoint preparation: %v", request)
@@ -583,10 +691,10 @@ func TestCheckpointCommitFailureReleasesOnlySettledFailures(t *testing.T) {
 					}
 					response := &pagebroker.Response{}
 					switch {
-					case request.GetPrepareStagedCheckpoint() != nil:
+					case request.GetPrepareDirectCheckpoint() != nil:
 						seen <- "prepare"
-						response.Result = &pagebroker.Response_StagedCheckpointDirectory{
-							StagedCheckpointDirectory: &pagebroker.StagedCheckpointDirectory{ImageDirectory: &imageDirectory},
+						response.Result = &pagebroker.Response_DirectCheckpointDirectory{
+							DirectCheckpointDirectory: &pagebroker.DirectCheckpointDirectory{ImageDirectory: &imageDirectory},
 						}
 					case request.GetCommit() != nil:
 						seen <- "commit"
@@ -675,10 +783,10 @@ func TestCheckpointKeepsStagingWhenTheCommitCannotDial(t *testing.T) {
 			}
 			response := &pagebroker.Response{}
 			switch {
-			case request.GetPrepareStagedCheckpoint() != nil:
+			case request.GetPrepareDirectCheckpoint() != nil:
 				seen <- "prepare"
-				response.Result = &pagebroker.Response_StagedCheckpointDirectory{
-					StagedCheckpointDirectory: &pagebroker.StagedCheckpointDirectory{ImageDirectory: &imageDirectory},
+				response.Result = &pagebroker.Response_DirectCheckpointDirectory{
+					DirectCheckpointDirectory: &pagebroker.DirectCheckpointDirectory{ImageDirectory: &imageDirectory},
 				}
 			case request.GetAbort() != nil:
 				seen <- "abort"

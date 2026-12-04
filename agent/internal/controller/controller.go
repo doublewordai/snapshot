@@ -81,6 +81,7 @@ type NodeController struct {
 	// nodeCacheBasePath is where node cache copies are read. Empty when off.
 	nodeCacheBasePath string
 
+	servingSpaceFn       func(string, string, bool) error
 	stagingCapacityFn    func(string) (int64, error)
 	minimumImageSizeFn   func(string, []int) (int64, error)
 	reviveGPUProcessesFn func(context.Context, []int, string, logr.Logger) error
@@ -349,6 +350,7 @@ func newDefaultController(
 		controlSentinelExistsFn: snapshotruntime.ControlSentinelExists,
 		sendSignalFn:            snapshotruntime.SendSignalToPID,
 		hostProcPath:            snapshotruntime.HostProcPath,
+		servingSpaceFn:          executor.CheckServingCaptureSpace,
 		stagingCapacityFn:       snapshotruntime.StagingCapacity,
 		minimumImageSizeFn:      snapshotruntime.MinimumImageSize,
 		reviveGPUProcessesFn:    cuda.ReviveProcessTree,

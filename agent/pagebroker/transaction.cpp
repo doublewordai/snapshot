@@ -55,7 +55,7 @@ Transaction::TryClearDescriptor()
 bool
 Transaction::HasPendingCleanup() const
 {
-  return !transfer_directory_.empty() || (resources_ && !released_);
+  return !transfer_directory_.empty() || staging_counter_ || (resources_ && !released_);
 }
 
 bool
@@ -137,8 +137,19 @@ Transaction::Reserve(uintmax_t bytes)
 }
 
 void
+Transaction::HoldStaging(std::shared_ptr<std::atomic<uintmax_t>> counter, uintmax_t bytes) noexcept
+{
+  staging_counter_ = std::move(counter);
+  staging_bytes_ = bytes;
+}
+
+void
 Transaction::ReleaseReservation() noexcept
 {
+  if (staging_counter_) {
+    *staging_counter_ -= staging_bytes_;
+    staging_counter_.reset();
+  }
   if (!resources_ || released_)
     return;
   std::lock_guard lock(resources_->mutex);
