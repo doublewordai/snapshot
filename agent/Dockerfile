@@ -117,6 +117,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends clang llvm libb
 # clang does not search when it compiles for BPF.
 RUN BPF2GO_CFLAGS="-I/usr/include/$(uname -m)-linux-gnu" go generate ./internal/cgrouphold
 
+FROM cgrouphold-generate AS bpf-generate
+RUN BPF2GO_CFLAGS="-I/usr/include/$(uname -m)-linux-gnu" go generate ./internal/cgroupforward
+
+FROM scratch AS bpf-export
+COPY --from=bpf-generate /workspace/internal/cgroupforward/forward_bpfel.go /workspace/internal/cgroupforward/forward_bpfel.o /internal/cgroupforward/
+
 FROM scratch AS cgrouphold-export
 COPY --from=cgrouphold-generate /workspace/internal/cgrouphold/hold_bpfel.go /workspace/internal/cgrouphold/hold_bpfel.o /
 
