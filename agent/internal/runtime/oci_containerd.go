@@ -5,12 +5,14 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
+	digest "github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	internalapi "k8s.io/cri-api/pkg/apis"
 )
@@ -42,7 +44,43 @@ func (r *ContainerdRuntime) Close() error {
 }
 
 func (r *ContainerdRuntime) ResolveContainerImageID(ctx context.Context, containerID string) (string, error) {
-	return resolveContainerImageID(ctx, r.cri, containerID)
+	ctx, cancel := context.WithTimeout(ctx, containerImageIDTimeout)
+	defer cancel()
+	id, err := resolveContainerImageID(ctx, r.cri, containerID)
+	if err != nil || id != "" {
+		return id, err
+	}
+
+	// Older CRI implementations omit image_id. containerd records the
+	// selected image config in the container's metadata at creation, even
+	// when CRI image_ref points to a multi-platform index.
+	record, err := r.client.ContainerService().Get(namespaces.WithNamespace(ctx, k8sNamespace), containerID)
+	if err != nil {
+		return "", fmt.Errorf("read containerd metadata for %s: %w", containerID, err)
+	}
+	ext := record.Extensions["io.cri-containerd.container.metadata"]
+	if ext == nil || ext.GetTypeUrl() != "github.com/containerd/cri/pkg/store/container/Metadata" {
+		return "", nil
+	}
+	return containerdConfigDigest(containerID, ext.GetValue())
+}
+
+func containerdConfigDigest(containerID string, data []byte) (string, error) {
+	var record struct {
+		Version  string
+		Metadata struct{ ID, ImageRef string }
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return "", fmt.Errorf("decode containerd metadata for %s: %w", containerID, err)
+	}
+	if record.Version != "v1" || record.Metadata.ID != containerID {
+		return "", nil
+	}
+	id, err := digest.Parse(record.Metadata.ImageRef)
+	if err != nil {
+		return "", nil
+	}
+	return id.String(), nil
 }
 
 func (r *ContainerdRuntime) ResolveContainerPodUID(ctx context.Context, containerID string) (string, error) {

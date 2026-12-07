@@ -135,7 +135,7 @@ type SourcePodManifest struct {
 	// StdioFDs holds readlink targets for FDs 0, 1, 2 (e.g. "pipe:[12345]").
 	StdioFDs []string `yaml:"stdioFDs,omitempty"`
 
-	// ImageID is CRI ContainerStatus.image_id, not kubelet's image_ref alias.
+	// ImageID identifies the image selected by the runtime at container creation.
 	Image                string `yaml:"image,omitempty"`
 	ImageID              string `yaml:"imageId,omitempty"`
 	RuntimeFingerprintV1 string `yaml:"runtimeFingerprintV1,omitempty"`
