@@ -4,6 +4,7 @@
 """Cluster-free regressions for environment checks: optional CRI image IDs and
 CPU flags."""
 
+import base64
 import json
 import shlex
 from types import SimpleNamespace
@@ -37,11 +38,32 @@ def test_runtime_image_id_reads_optional_field_once(monkeypatch, image_fields, w
     monkeypatch.setattr(lifecycle, "checkpoint_agent_pod", lambda *_: "agent-pod")
     monkeypatch.setattr(k8s, "exec_payload", exec_payload)
 
-    assert lifecycle.runtime_image_id(config, "node", "containerd://container-id") == want
+    assert lifecycle.runtime_image_id(config, "node", "cri-o://container-id") == want
     # No polling and no imageRef/image-service fallback, even on old CRI.
     assert commands == [
         ["nsenter", "-t", "1", "-m", "--", "crictl", "inspect", "container-id"]
     ]
+
+
+def test_old_containerd_uses_the_config_recorded_at_creation(monkeypatch):
+    config = k8s.E2EConfig("test-ns", "snapshot", "pvc", None)
+    config_id = "sha256:" + "a" * 64
+    record = {"Version": "v1", "Metadata": {"ID": "container-id", "ImageRef": config_id}}
+    extension = {
+        "type_url": "github.com/containerd/cri/pkg/store/container/Metadata",
+        "value": base64.b64encode(json.dumps(record).encode()).decode(),
+    }
+    outputs = iter([
+        {"status": {"id": "container-id", "imageRef": "repo@sha256:index"}},
+        {"Extensions": {"io.cri-containerd.container.metadata": extension}},
+    ])
+    pod = SimpleNamespace(spec=SimpleNamespace(containers=[
+        SimpleNamespace(name="agent", args=["--runtime-socket", "/run/test.sock"]),
+    ]))
+    monkeypatch.setattr(lifecycle, "checkpoint_agent_pod", lambda *_: "agent-pod")
+    monkeypatch.setattr(k8s, "read_pod", lambda *_: pod)
+    monkeypatch.setattr(k8s, "exec_payload", lambda *_, **__: json.dumps(next(outputs)))
+    assert lifecycle.runtime_image_id(config, "node", "containerd://container-id") == config_id
 
 
 def test_runtime_image_id_reads_past_a_runtime_endpoint_warning(monkeypatch):

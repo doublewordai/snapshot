@@ -6,9 +6,15 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/typeurl/v2"
+	"google.golang.org/protobuf/types/known/anypb"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -74,5 +80,75 @@ func TestResolveContainerImageID(t *testing.T) {
 				t.Fatal("ContainerStatus requested verbose output")
 			}
 		})
+	}
+}
+
+func TestContainerdConfigDigest(t *testing.T) {
+	const cid = "test-container"
+	id := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, version, container, ref, want string
+	}{
+		{"config", "v1", cid, id, id},
+		{"unknown schema", "v2", cid, id, ""},
+		{"another container", "v1", "other", id, ""},
+		{"repository digest", "v1", cid, "repo@" + id, ""},
+		{"tag", "v1", cid, "repo:latest", ""},
+		{"missing", "v1", cid, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := fmt.Sprintf(`{"Version":%q,"Metadata":{"ID":%q,"ImageRef":%q}}`, tc.version, tc.container, tc.ref)
+			got, err := containerdConfigDigest(cid, []byte(data))
+			if err != nil || got != tc.want {
+				t.Fatalf("config digest = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := containerdConfigDigest(cid, []byte("{")); err == nil {
+		t.Fatal("invalid container metadata decoded successfully")
+	}
+}
+
+type imageRecordStore struct {
+	containers.Store
+	get func(context.Context, string) (containers.Container, error)
+}
+
+func (s imageRecordStore) Get(ctx context.Context, id string) (containers.Container, error) {
+	return s.get(ctx, id)
+}
+
+func TestContainerdResolvesImageSelectedAtCreation(t *testing.T) {
+	cri, container := newRecordingRuntimeService()
+	config := "sha256:" + strings.Repeat("b", 64)
+	container.ImageRef = "repo@sha256:" + strings.Repeat("c", 64)
+	lookups := 0
+	client, err := containerd.New("", containerd.WithServices(containerd.WithContainerStore(imageRecordStore{
+		get: func(ctx context.Context, id string) (containers.Container, error) {
+			if ns, _ := namespaces.Namespace(ctx); ns != k8sNamespace || id != container.Id {
+				t.Fatalf("lookup in namespace %q for %q", ns, id)
+			}
+			lookups++
+			return containers.Container{Image: container.ImageRef, Extensions: map[string]typeurl.Any{
+				"io.cri-containerd.container.metadata": &anypb.Any{
+					TypeUrl: "github.com/containerd/cri/pkg/store/container/Metadata",
+					Value:   []byte(fmt.Sprintf(`{"Version":"v1","Metadata":{"ID":%q,"ImageRef":%q}}`, id, config)),
+				},
+			}}, nil
+		},
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	rt := ContainerdRuntime{client: client, cri: cri}
+	got, err := rt.ResolveContainerImageID(t.Context(), container.Id)
+	if err != nil || got != config {
+		t.Fatalf("image ID = %q, %v; want stored config %q", got, err, config)
+	}
+	container.ImageId = "sha256:" + strings.Repeat("a", 64)
+	got, err = rt.ResolveContainerImageID(t.Context(), container.Id)
+	if err != nil || got != container.ImageId || lookups != 1 {
+		t.Fatalf("image ID = %q, %v, metadata lookups = %d; want CRI image ID and one lookup", got, err, lookups)
 	}
 }
