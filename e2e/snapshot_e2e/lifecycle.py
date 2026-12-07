@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import shlex
 import time
 import uuid
@@ -1016,17 +1018,12 @@ def record_cpu_feature(
 
 
 def runtime_image_id(config: k8s.E2EConfig, node: str, container_id: str) -> str:
-    """The optional CRI ContainerStatus.image_id that the agent records.
-
-    Older runtimes, including containerd 1.7, never populate this field. The
-    agent treats it as unknown and omits it from the checkpoint; waiting will
-    not make it appear. Do not substitute imageRef or an image-service lookup,
-    which would test a different source of identity than the agent uses.
-    """
+    """Read the image identity from CRI or the older containerd creation record."""
     runtime_id = container_id.split("://", 1)[-1]
+    agent = checkpoint_agent_pod(config, node)
     output = k8s.exec_payload(
         config.namespace,
-        checkpoint_agent_pod(config, node),
+        agent,
         f"nsenter -t 1 -m -- crictl inspect {shlex.quote(runtime_id)}",
         container=AGENT_CONTAINER,
     )
@@ -1040,7 +1037,34 @@ def runtime_image_id(config: k8s.E2EConfig, node: str, container_id: str) -> str
     status = json.loads(output[start:]).get("status")
     if not isinstance(status, dict) or not status:
         raise AssertionError(f"runtime reported no container status for {container_id!r}")
-    return (status.get("imageId") or "").strip()
+    image_id = (status.get("imageId") or "").strip()
+    if image_id or not container_id.startswith("containerd://"):
+        return image_id
+
+    pod = k8s.read_pod(config.namespace, agent)
+    args = next(c.args for c in pod.spec.containers if c.name == AGENT_CONTAINER)
+    socket = args[args.index("--runtime-socket") + 1]
+    # k3s and standalone ctr accept the agent's socket. MicroK8s supplies
+    # a wrapper with the Kubernetes namespace and socket already selected.
+    command = (
+        'if command -v ctr >/dev/null; then ctr --address "$1" --namespace k8s.io'
+        ' containers info "$2"; else microk8s ctr containers info "$2"; fi'
+    )
+    output = k8s.exec_payload(
+        config.namespace, agent,
+        shlex.join(["nsenter", "-t", "1", "-m", "--", "sh", "-ec", command, "sh", socket, runtime_id]),
+        container=AGENT_CONTAINER,
+    )
+    extensions = json.loads(output).get("Extensions") or {}
+    ext = extensions.get("io.cri-containerd.container.metadata") or {}
+    if ext.get("type_url") != "github.com/containerd/cri/pkg/store/container/Metadata":
+        return ""
+    record = json.loads(base64.b64decode(ext["value"], validate=True))
+    meta = record.get("Metadata") or {}
+    if record.get("Version") != "v1" or meta.get("ID") != runtime_id:
+        return ""
+    ref = meta.get("ImageRef", "")
+    return ref if re.fullmatch(r"sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128}", ref) else ""
 
 
 def node_cpu_flags(config: k8s.E2EConfig, node: str) -> list[set[str]]:
