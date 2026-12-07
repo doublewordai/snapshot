@@ -1590,7 +1590,7 @@ def assert_recorded_environment(
     if source_image_id:
         assert recorded_pod["imageId"] == source_image_id
     else:
-        # Missing CRI image_id is a supported unknown, not a failed capture.
+        # A missing runtime image ID is a supported unknown, not a failed capture.
         # Verify omission rather than skipping this environment test.
         assert "imageId" not in recorded_pod
     assert recorded_pod["memoryLimit"] == limits["memory"]
