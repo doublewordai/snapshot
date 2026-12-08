@@ -331,6 +331,14 @@ qualify lifecycle and drain behavior before choosing that fallback.
 `upstream-pr/runtime-storage-path` remains dropped: upstream provides
 `runtime.storageDir`; migrate old `runtime.storagePath` values.
 
+Two fixes let a restored process open NCCL connections that were not open at
+the checkpoint. `feat(agent): rewrite binds and connects to the Pod IP at
+capture` is upstream's draft ai-dynamo/snapshot#1383 for #1380, carried as
+cherry-picked; drop it when upstream merges it, and compare the merged version
+first. `fix(agent): keep private abstract socket names` is downstream for #1373,
+whose approach upstream has not decided; replace it with upstream's fix when
+there is one.
+
 
 ## Release and upgrade requirements
 
