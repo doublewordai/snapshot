@@ -134,6 +134,15 @@
         }
       }
     },
+    "daemonset": {
+      "type": "object",
+      "properties": {
+        "terminationGracePeriodSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      }
+    },
     "pageBroker": {
       "type": "object",
       "properties": {

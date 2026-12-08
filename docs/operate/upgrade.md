@@ -10,6 +10,19 @@ resource definitions (CRDs) for you as part of the upgrade.
 
 ## Upgrade Snapshot
 
+On Kubernetes 1.33 and later, a terminating agent stops taking new captures.
+It keeps PageBroker and the runtime plugin available while an active capture
+returns the source to service and publishes the artifact. An idle agent exits
+immediately. Kubernetes can force termination once the Pod's grace period
+expires. Set `daemonset.terminationGracePeriodSeconds` to allow for the
+longest capture and source handback on the node. It defaults to the
+checkpoint timeout, with a minimum of 30 seconds.
+
+Wait for active captures to finish before the **first** upgrade to this
+release. Kubernetes terminates each old Pod according to its existing spec.
+On earlier Kubernetes versions the chart uses ordinary containers, so wait
+for captures to finish before subsequent upgrades there as well.
+
 Replace `<version>` with the release you want from the
 [releases page](https://github.com/ai-dynamo/snapshot/releases). Then upgrade in
 one of two ways:

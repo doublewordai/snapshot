@@ -5,8 +5,55 @@ suite: PageBroker sidecar
 templates:
   - templates/daemonset.yaml
 tests:
+  - it: keeps PageBroker running until the agent exits on Kubernetes 1.33 and later
+    capabilities:
+      majorVersion: 1
+      minorVersion: 33
+    set:
+      config.checkpoint.timeoutSeconds: 1200
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: agent
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: deploy-seccomp
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: pagebroker
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 1200
+
+  - it: keeps PageBroker after disabling seccomp and accepts a separate handback allowance
+    capabilities:
+      majorVersion: 1
+      minorVersion: 33
+    set:
+      seccomp.deploy: false
+      daemonset.terminationGracePeriodSeconds: 7100
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: pagebroker
+      - equal:
+          path: spec.template.spec.initContainers[0].restartPolicy
+          value: Always
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 7100
+
   - it: runs the PageBroker sidecar next to the agent at the agent's tag
     template: templates/daemonset.yaml
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
     set:
       image.agent.tag: v1.2.3
     asserts:
