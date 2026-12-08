@@ -415,15 +415,25 @@ def snapshot_selector(release: str, component: str) -> str:
     )
 
 
+def long_running_containers(spec: client.V1PodSpec) -> list[client.V1Container]:
+    return list(spec.containers) + [c for c in spec.init_containers or [] if c.restart_policy == "Always"]
+
+
+def long_running_statuses(pod: client.V1Pod) -> list[client.V1ContainerStatus]:
+    names = {c.name for c in long_running_containers(pod.spec)}
+    statuses = list(pod.status.container_statuses or []) + list(pod.status.init_container_statuses or [])
+    return [s for s in statuses if s.name in names]
+
+
 def pod_containers_ready(pod: client.V1Pod) -> bool:
-    statuses = list(pod.status.container_statuses or [])
-    return bool(statuses) and all(status.ready for status in statuses)
+    ready = {s.name for s in long_running_statuses(pod) if s.ready}
+    return bool(ready) and all(c.name in ready for c in long_running_containers(pod.spec))
 
 
 def pod_readiness_detail(pod: client.V1Pod) -> str:
     statuses = [
         f"{status.name}:{status.ready}"
-        for status in pod.status.container_statuses or []
+        for status in long_running_statuses(pod)
     ]
     return (
         f"{pod.metadata.name} phase={pod.status.phase} "

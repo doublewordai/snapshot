@@ -333,6 +333,24 @@ def test_pagebroker_matches_what_the_upgraded_chart_deploys(
     assert (found is None) if problem is None else (problem in found)
 
 
+def test_upgrade_checks_pagebroker_as_a_native_sidecar() -> None:
+    pod = agent_pod(TO, "old")
+    broker = pod.spec.containers.pop()
+    broker.restart_policy = "Always"
+    pod.spec.init_containers = [client.V1Container(name="deploy-seccomp"), broker]
+    assert "runs pagebroker old" in checks.pagebroker_problem(pod, TO, True)
+
+    def status(name: str, ready: bool) -> client.V1ContainerStatus:
+        return client.V1ContainerStatus(name=name, ready=ready, image=name, image_id=name, restart_count=0)
+
+    pod.status = client.V1PodStatus(container_statuses=[status("agent", True)])
+    assert not k8s.pod_containers_ready(pod)
+    pod.status.init_container_statuses = [status("deploy-seccomp", False), status("pagebroker", False)]
+    assert not k8s.pod_containers_ready(pod)
+    pod.status.init_container_statuses[1].ready = True
+    assert k8s.pod_containers_ready(pod)
+
+
 @pytest.mark.parametrize(("name", "kind"), [("agent-first", "deployments"), ("operator-first", "daemonsets")])
 def test_held_rollouts_patch_with_strategic_merge(env: pytest.MonkeyPatch, name: str, kind: str) -> None:
     requests = []

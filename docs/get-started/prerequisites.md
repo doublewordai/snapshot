@@ -29,6 +29,12 @@ listed per feature. If a feature is not listed, the baseline is all it needs.
 
 ## Prerequisites by Feature
 
+### Agent Upgrades During Capture
+
+Kubernetes 1.33 or later keeps the PageBroker sidecar running while a
+terminating agent finishes its captures. See [Upgrade Snapshot](../operate/upgrade.md#upgrade-snapshot)
+for the first rollout and the termination grace period.
+
 ### S3 Snapshot Store
 
 Requires a Snapshot release newer than v0.2.0, with the chart, agent, and

@@ -208,8 +208,8 @@ To check it, list the variables your platform injected into the PageBroker
 container, then take a snapshot:
 
 ```bash
-kubectl get pod <agent-pod> -n <snapshot-ns> \
-  -o jsonpath='{range .spec.containers[?(@.name=="pagebroker")].env[*]}{.name}{"\n"}{end}'
+kubectl get pod <agent-pod> -n <snapshot-ns> -o json |
+  jq -r '(.spec.containers[], .spec.initContainers[]?) | select(.name == "pagebroker") | .env[].name'
 ```
 
 When credentials do not resolve, a checkpoint fails with a storage error on the

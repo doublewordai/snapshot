@@ -250,6 +250,10 @@ pageBroker:
 # DaemonSet configuration for the checkpoint/restore agent
 daemonset:
   enabled: true
+  # On Kubernetes 1.33+ PageBroker stays up until the agent finishes its captures.
+  # Allow at least the checkpoint timeout (30 seconds if it is shorter or disabled).
+  # Override this bound when source handback and artifact publication need longer.
+  terminationGracePeriodSeconds: null
   # Opt-in Liqo metadata plane. Leave null for ordinary same-cluster operation.
   # Requires the Snapshot provenance webhook on the provider with stock Liqo.
   # See docs/operations/liqo-control-plane.md for the complete binding and RBAC.
