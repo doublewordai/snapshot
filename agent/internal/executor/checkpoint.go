@@ -434,6 +434,7 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	// operate on the same emptyDir entry; a worker which withdrew can never be dumped.
 	var sourceDir *os.File
 	sourceFD := -1
+	callTimeout := cfg.Checkpoint.CUDACallTimeout()
 	if req.ResumeSource {
 		sourceDir, err = snapshotruntime.OpenPodControlDir(cfg.KubeletRootDir, req.SourcePodUID, req.ContainerName)
 		if err != nil {
@@ -445,9 +446,9 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 			return result, errors.New("serving source capture requires a bounded checkpoint timeout")
 		}
 		// The worker may have to recover from loss of the agent itself. Its
-		// deadline includes the time available for GPU handback after the dump.
+		// deadline includes the longest the GPU handback after the dump can take.
 		if err := snapshotruntime.WriteFileInDir(sourceDir, podcontract.SourceDeadlineFile, 0644, func(w io.Writer) error {
-			_, err := fmt.Fprint(w, deadline.Add(sourceHandbackTimeout).Unix()+1)
+			_, err := fmt.Fprint(w, deadline.Add(sourceHandbackBound(state, callTimeout)).Unix()+1)
 			return err
 		}); err != nil {
 			return result, err
@@ -479,9 +480,9 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		// Even a failed dump may have locked CUDA. Release the workload only
 		// after checking that both the GPU processes and Linux tasks can run.
 		if err := finishServingCapture(err, data.CuInterpose.UsesCoordinator(), sourceDir, sourceFD, func() error {
-			handbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceHandbackTimeout)
+			handbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceHandbackBound(state, callTimeout))
 			defer cancel()
-			return resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, tmpDir, cudaJobFile, log)
+			return resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, tmpDir, cudaJobFile, callTimeout, log)
 		}); err != nil {
 			return result, err
 		}
@@ -633,7 +634,16 @@ func checkCaptureCUDAProcesses(pid int, cudaPIDs []int) error {
 	return nil
 }
 
-const sourceHandbackTimeout = 2 * time.Minute
+// sourceHandbackBound is the longest a serving source's handback can take: the
+// container lookup and every CUDA call it makes each get callTimeout, and none
+// is retried.
+func sourceHandbackBound(state *types.CheckpointContainerSnapshot, callTimeout time.Duration) time.Duration {
+	calls := 1 + cuda.ReviveSourceCalls(len(state.CUDAHostPIDs))
+	if state.CuInterpose.UsesCoordinator() {
+		calls++
+	}
+	return time.Duration(calls) * callTimeout
+}
 
 // ErrSourceOfferWithdrawn means the worker withdrew before the agent claimed it.
 var ErrSourceOfferWithdrawn = errors.New("the source withdrew its checkpoint offer")
@@ -682,8 +692,10 @@ func failClaimedSource(dir *os.File, sourceFD int) error {
 	return err
 }
 
-func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, state *types.CheckpointContainerSnapshot, containerID string, dir *os.File, checkpointDir, jobFile string, log logr.Logger) error {
-	pid, _, err := rt.ResolveContainer(ctx, containerID)
+func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, state *types.CheckpointContainerSnapshot, containerID string, dir *os.File, checkpointDir, jobFile string, callTimeout time.Duration, log logr.Logger) error {
+	resolveCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	pid, _, err := rt.ResolveContainer(resolveCtx, containerID)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -699,7 +711,7 @@ func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, sta
 	if len(pids) == 0 {
 		return errors.New("source process tree disappeared")
 	}
-	if err := cuda.ReviveSource(ctx, state.CUDAHostPIDs, cuda.DefaultHelperBinaryPath, jobFile, log); err != nil {
+	if err := cuda.ReviveSource(ctx, state.CUDAHostPIDs, cuda.DefaultHelperBinaryPath, jobFile, callTimeout, log); err != nil {
 		return err
 	}
 	if released, reason := snapshotruntime.Released(snapshotruntime.HostProcPath, pids); !released {
@@ -707,7 +719,9 @@ func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, sta
 	}
 	if state.CuInterpose.UsesCoordinator() {
 		target := coordinatorTarget(pid, state.CuInterpose.PIDs, nil)
-		if err := cuda.RestoreCuInterposeSource(ctx, target, checkpointDir); err != nil {
+		restoreCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		if err := cuda.RestoreCuInterposeSource(restoreCtx, target, checkpointDir); err != nil {
 			return fmt.Errorf("restore shared CUDA mappings on source: %w", err)
 		}
 	}

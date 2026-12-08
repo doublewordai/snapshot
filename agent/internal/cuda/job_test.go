@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
@@ -350,7 +351,7 @@ case "$1" in
     esac;;
 esac
 `), 0700))
-		err := ReviveSource(t.Context(), []int{41, 42}, helper, job, logr.Discard())
+		err := ReviveSource(t.Context(), []int{41, 42}, helper, job, time.Minute, logr.Discard())
 		trace, readErr := os.ReadFile(filepath.Join(dir, "trace"))
 		require.NoError(t, readErr)
 		if fail {
@@ -361,4 +362,60 @@ esac
 			require.Equal(t, "restore 41\nrestore 42\nunlock 41\nunlock 42\n", string(trace))
 		}
 	}
+}
+
+// writeRankHelper fakes the helper for processes whose GPU state lives in dir, one
+// file per PID. A restore sleeps for the seconds in dir/delay-<pid>, if any.
+func writeRankHelper(t *testing.T, dir string, states map[int]string) string {
+	t.Helper()
+	t.Setenv("RANK_STATE", dir)
+	for pid, state := range states {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, strconv.Itoa(pid)), []byte(state), 0600))
+	}
+	helper := filepath.Join(dir, "helper")
+	require.NoError(t, os.WriteFile(helper, []byte(`#!/bin/sh
+set -eu
+case "$1" in
+  --get-state) cat "$RANK_STATE/$3";;
+  --action)
+    echo "$2 $4" >>"$RANK_STATE/trace"
+    case "$2" in
+      restore) if [ -f "$RANK_STATE/delay-$4" ]; then sleep "$(cat "$RANK_STATE/delay-$4")"; fi; echo locked >"$RANK_STATE/$4";;
+      unlock) echo running >"$RANK_STATE/$4";;
+    esac;;
+esac
+`), 0700))
+	return helper
+}
+
+// A large source takes longer than any one call: the bound applies to each call,
+// not to the whole revival.
+func TestReviveSourceBoundsEachCallNotTheRevival(t *testing.T) {
+	dir := t.TempDir()
+	states := map[int]string{}
+	var pids []int
+	for pid := 51; pid <= 58; pid++ {
+		pids = append(pids, pid)
+		states[pid] = StateCheckpointed
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "delay-"+strconv.Itoa(pid)), []byte("0.2"), 0600))
+	}
+	helper := writeRankHelper(t, dir, states)
+
+	start := time.Now()
+	require.NoError(t, ReviveSource(t.Context(), pids, helper, "", time.Second, logr.Discard()))
+	require.Greater(t, time.Since(start), time.Second)
+}
+
+// NVIDIA does not define the state an interrupted restore leaves, so an expired
+// call ends the revival without unlocking anything or retrying.
+func TestReviveSourceFailsWhenACallExpires(t *testing.T) {
+	dir := t.TempDir()
+	helper := writeRankHelper(t, dir, map[int]string{61: StateCheckpointed, 62: StateCheckpointed})
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "delay-62"), []byte("30"), 0600))
+
+	err := ReviveSource(t.Context(), []int{61, 62}, helper, "", 200*time.Millisecond, logr.Discard())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	trace, readErr := os.ReadFile(filepath.Join(dir, "trace"))
+	require.NoError(t, readErr)
+	require.Equal(t, "restore 61\nrestore 62\n", string(trace))
 }
