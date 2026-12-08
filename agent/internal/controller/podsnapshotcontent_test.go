@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -424,6 +425,70 @@ func TestReconcileCapture_ConcurrentTriggerCannotFailARunningCapture(t *testing.
 	got := getContent(t, w, content.Name)
 	assert.NotNil(t, meta.FindStatusCondition(got.Status.Conditions, snapshotv1alpha1.PodSnapshotConditionReady))
 	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions, snapshotv1alpha1.PodSnapshotConditionFailed))
+}
+
+func TestShutdownFinishesActiveCaptureAndLeavesNewWorkForReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		active := makeWorkOrder("active", "node-a", "first")
+		active.Spec.Containers = []snapshotv1alpha1.ContainerSnapshotConfig{{Name: "main",
+			CheckpointReadinessProbe: &snapshotv1alpha1.CheckpointReadinessProbe{
+				CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{ResumeSource: true},
+			},
+		}}
+		queued := makeWorkOrder("queued", "node-a", "second")
+		secondPod := makeSourcePod()
+		secondPod.Name, secondPod.UID = "worker-1", "second-uid"
+		queued.Spec.Source.PodRef.Name, queued.Spec.Source.PodRef.UID = secondPod.Name, secondPod.UID
+		w := makeNodeController(t, &fakeCheckpointer{}, active, queued, makeSourcePod(), secondPod)
+		w.runtime = &fakeRuntime{resolveContainerPID: 7}
+		w.servingSpaceFn = func(string, string, bool) error { return nil }
+		w.writePodControlSentinelFn = func(string, string, string, []byte) error { return nil }
+		w.podControlSentinelExistsFn = func(string, string, ...string) (bool, error) { return true, nil }
+		shutdown, signal := context.WithCancel(t.Context())
+		agent, stop := w.DrainOnShutdown(shutdown)
+		defer stop()
+
+		dumped, publish := make(chan struct{}), make(chan struct{})
+		var path string
+		w.checkpointFn = func(ctx context.Context, params CheckpointParams) (*pagebroker.PublishedArtifact, error) {
+			if params.ContentUID != string(active.UID) {
+				t.Error("started a new dump during shutdown")
+				return nil, errors.New("unexpected dump")
+			}
+			assert.True(t, params.ResumeSource)
+			path = params.HostPath
+			close(dumped)
+			select {
+			case <-publish:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				return nil, err
+			}
+			return nil, snapshottypes.WriteManifest(path, &snapshottypes.CheckpointManifest{
+				Artifact: snapshottypes.ArtifactManifest{ContentUID: params.ContentUID, ContainerName: params.ContainerName},
+			})
+		}
+		dispatch := func(name string) {
+			w.captureQueue.Add(name)
+			key, _ := w.captureQueue.Get()
+			w.processCaptureQueueItem(agent, key)
+		}
+		go dispatch(active.Name)
+		<-dumped
+		signal()
+		synctest.Wait()
+		require.NoError(t, agent.Err(), "handback and publication still need the agent")
+		dispatch(queued.Name)
+		assert.Empty(t, getContent(t, w, queued.Name).Status.Conditions)
+		assert.NotContains(t, getPod(t, w, secondPod.Namespace, secondPod.Name).Labels, snapshotv1alpha1.CaptureEligibleLabel)
+
+		close(publish)
+		<-agent.Done()
+		assert.True(t, artifactPresent(path, string(active.UID), "main"))
+		assert.True(t, isContentReady(getContent(t, w, active.Name)))
+	})
 }
 
 func TestReconcileCapture_FailedContainerUnsticksAndFails(t *testing.T) {
