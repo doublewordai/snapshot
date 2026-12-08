@@ -244,6 +244,12 @@ commit-level history for each release is on its
 
 ### Fixed
 
+- A restored multi-GPU process can open NCCL connections that were not open at
+  the checkpoint. The agent gave every bound abstract UNIX socket a new name,
+  and NCCL's peers sent to the old name of its proxy socket, so the connection
+  failed with `Connection refused`. The agent now keeps the names when no other
+  restore of the checkpoint shares the restore Pod's network namespace. See
+  [Limitations](docs/overview/limitations.md).
 - The agent checks for a serving worker's checkpoint offer on the node during
   warm-up. If the worker withdraws before the agent claims it, the work order
   reports `SourceAlreadyServing`. If CRIU or filesystem capture fails after

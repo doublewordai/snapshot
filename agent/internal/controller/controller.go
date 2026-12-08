@@ -212,9 +212,12 @@ type restoreOperation struct {
 	postRestorePeriod time.Duration
 	skipCompatCheck   bool
 	destination       string
-	containerID       string
-	startedAt         time.Time
-	log               logr.Logger
+	// destinations counts the Pod's containers restored from this checkpoint.
+	// More than one share the Pod's network namespace.
+	destinations int
+	containerID  string
+	startedAt    time.Time
+	log          logr.Logger
 }
 
 const (
@@ -1480,6 +1483,7 @@ func (w *NodeController) newRestoreOperation(
 		controller:        w,
 		pod:               pod,
 		artifact:          artifact,
+		destinations:      len(plan.mappings),
 		postRestore:       plan.postRestore,
 		postRestorePeriod: plan.postRestorePeriod,
 		skipCompatCheck:   plan.skipCompatCheck,
@@ -1500,6 +1504,7 @@ func (op *restoreOperation) executeRestore(ctx context.Context) (executor.Restor
 		PodName:                     op.pod.Name,
 		PodNamespace:                op.pod.Namespace,
 		TargetPodIP:                 op.pod.Status.PodIP,
+		PrivateNetworkNamespace:     !op.pod.Spec.HostNetwork && op.destinations == 1,
 		ArtifactContainerName:       op.artifact.SourceContainerName,
 		DestinationContainerName:    op.destination,
 		SkipCompatCheck:             op.skipCompatCheck,

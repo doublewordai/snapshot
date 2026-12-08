@@ -40,20 +40,26 @@ type tcpPortRewrite struct {
 
 type mountFilesImageFunc func(checkpointPath, replacementFilesImagePath string) (func() error, error)
 
-func prepareRestoreImageDir(checkpointPath, scratchDir string) (string, func() error, error) {
+// prepareRestoreImageDir gives the restored sockets identities that cannot
+// collide with another restore of the same checkpoint. renameAbstractSockets
+// is false only when no other restore of it shares the restored process's
+// network namespace: abstract UNIX socket names are scoped to a network
+// namespace, and NCCL's proxy peers keep the original names in memory.
+func prepareRestoreImageDir(checkpointPath, scratchDir string, renameAbstractSockets bool) (string, func() error, error) {
 	// The placeholder mount namespace remains container-specific with shareProcessNamespace.
 	var stat unix.Stat_t
 	if err := unix.Stat(placeholderMountNamespacePath, &stat); err != nil {
 		return "", nil, fmt.Errorf("failed to stat placeholder mount namespace at %s: %w", placeholderMountNamespacePath, err)
 	}
-	return prepareRestoreImageDirForRestoreID(checkpointPath, stat.Ino, scratchDir)
+	return prepareRestoreImageDirForRestoreID(checkpointPath, stat.Ino, scratchDir, renameAbstractSockets)
 }
 
-func prepareRestoreImageDirForRestoreID(checkpointPath string, restoreID uint64, scratchDir string) (string, func() error, error) {
+func prepareRestoreImageDirForRestoreID(checkpointPath string, restoreID uint64, scratchDir string, renameAbstractSockets bool) (string, func() error, error) {
 	return prepareRestoreImageDirForRestoreIDWithMount(
 		checkpointPath,
 		restoreID,
 		scratchDir,
+		renameAbstractSockets,
 		mountFilesImage,
 	)
 }
@@ -62,6 +68,7 @@ func prepareRestoreImageDirForRestoreIDWithMount(
 	checkpointPath string,
 	restoreID uint64,
 	scratchDir string,
+	renameAbstractSockets bool,
 	mountReplacement mountFilesImageFunc,
 ) (string, func() error, error) {
 	checkpointPath, err := filepath.Abs(checkpointPath)
@@ -73,7 +80,7 @@ func prepareRestoreImageDirForRestoreIDWithMount(
 	if err != nil {
 		return "", nil, err
 	}
-	reservationFDs, rewritten, err := rewriteSocketMetadata(image, restoreID)
+	reservationFDs, rewritten, err := rewriteSocketMetadata(image, restoreID, renameAbstractSockets)
 	if err != nil {
 		return "", nil, err
 	}
@@ -129,8 +136,10 @@ func decodeImage(checkpointPath, filename string, entryType proto.Message) (*cri
 }
 
 // rewriteSocketMetadata gives each clone private socket identities while
-// preserving listeners. The caller owns the returned reservation descriptors.
-func rewriteSocketMetadata(image *crit.CriuImage, restoreID uint64) ([]int, bool, error) {
+// preserving listeners, and renames bound abstract UNIX sockets only when
+// renameAbstractSockets is set. The caller owns the returned reservation
+// descriptors.
+func rewriteSocketMetadata(image *crit.CriuImage, restoreID uint64, renameAbstractSockets bool) ([]int, bool, error) {
 	tcpRewrites, tcpDisconnects, forbiddenPorts := planTCPPortRewrites(image)
 	var reservationFDs []int
 	for i := range tcpRewrites {
@@ -166,28 +175,13 @@ func rewriteSocketMetadata(image *crit.CriuImage, restoreID uint64) ([]int, bool
 	}
 
 	rewritten := false
-	for _, socket := range unixSockets {
-		// CRIU uses external entries as connection targets; it does not bind them.
-		if !isBoundAbstractUnixSocket(socket) || isExternalUnixSocket(socket) {
-			continue
-		}
-		if socket.Peer == nil {
+	if renameAbstractSockets {
+		renamed, err := renameBoundAbstractUnixSockets(unixSockets, restoreID)
+		if err != nil {
 			closeFDs(reservationFDs)
-			return nil, false, fmt.Errorf("bound abstract UNIX socket is missing peer metadata")
+			return nil, false, err
 		}
-		if peer := socket.GetPeer(); peer != 0 {
-			if _, ok := unixSockets[peer]; !ok {
-				closeFDs(reservationFDs)
-				return nil, false, fmt.Errorf(
-					"bound abstract UNIX socket inode %d has unresolved peer inode %d",
-					socket.GetIno(),
-					peer,
-				)
-			}
-		}
-		if rewriteCloneConflictingUnixSocketAddress(socket, restoreID) {
-			rewritten = true
-		}
+		rewritten = renamed
 	}
 	for _, rewrite := range tcpRewrites {
 		*rewrite.socket.SrcPort = rewrite.port
@@ -207,6 +201,35 @@ func rewriteSocketMetadata(image *crit.CriuImage, restoreID uint64) ([]int, bool
 		rewritten = true
 	}
 	return reservationFDs, rewritten, nil
+}
+
+// renameBoundAbstractUnixSockets gives each bound abstract UNIX socket a name
+// private to this restore, so that clones restored into one network namespace
+// do not collide.
+func renameBoundAbstractUnixSockets(unixSockets map[uint32]*sk_unix.UnixSkEntry, restoreID uint64) (bool, error) {
+	renamed := false
+	for _, socket := range unixSockets {
+		// CRIU uses external entries as connection targets; it does not bind them.
+		if !isBoundAbstractUnixSocket(socket) || isExternalUnixSocket(socket) {
+			continue
+		}
+		if socket.Peer == nil {
+			return false, fmt.Errorf("bound abstract UNIX socket is missing peer metadata")
+		}
+		if peer := socket.GetPeer(); peer != 0 {
+			if _, ok := unixSockets[peer]; !ok {
+				return false, fmt.Errorf(
+					"bound abstract UNIX socket inode %d has unresolved peer inode %d",
+					socket.GetIno(),
+					peer,
+				)
+			}
+		}
+		if rewriteCloneConflictingUnixSocketAddress(socket, restoreID) {
+			renamed = true
+		}
+	}
+	return renamed, nil
 }
 
 func encodeReplacementFilesImage(image *crit.CriuImage, scratchDir string) (string, error) {

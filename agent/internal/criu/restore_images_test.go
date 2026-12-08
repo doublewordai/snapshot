@@ -33,7 +33,7 @@ func TestRewriteSocketMetadataRewritesInternalUnixSocketPair(t *testing.T) {
 		},
 	}
 
-	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321)
+	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321, true)
 	if err != nil {
 		t.Fatalf("rewrite socket metadata: %v", err)
 	}
@@ -57,6 +57,27 @@ func TestRewriteSocketMetadataRewritesInternalUnixSocketPair(t *testing.T) {
 	}
 }
 
+// NCCL's proxy peers keep its socket name in memory, so a restore that no other
+// restore of the checkpoint shares a network namespace with keeps the name.
+func TestRewriteSocketMetadataKeepsAbstractNamesInPrivateNetworkNamespace(t *testing.T) {
+	name := []byte("\x00tmp/nccl-socket-1-5d2f")
+	proxy := newUnixSocketEntry(1, name, 101, unix.SOCK_DGRAM, linuxUnixSocketStateListen)
+	proxy.Usk.Peer = proto.Uint32(0)
+	image := &crit.CriuImage{Entries: []*crit.CriuEntry{{Message: proxy}}}
+
+	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321, false)
+	if err != nil {
+		t.Fatalf("rewrite socket metadata: %v", err)
+	}
+	closeFDs(reservationFDs)
+	if rewritten {
+		t.Fatal("image was rewritten, want the original files image")
+	}
+	if !bytes.Equal(proxy.Usk.Name, name) {
+		t.Fatalf("address = %q, want %q", proxy.Usk.Name, name)
+	}
+}
+
 func TestRewriteSocketMetadataPreservesExternalUnixSocketPeer(t *testing.T) {
 	client := newUnixSocketEntry(1, []byte("\x00client"), 101, unix.SOCK_DGRAM, linuxTCPStateEstablished)
 	external := newUnixSocketEntry(2, []byte("\x00external"), 4242, unix.SOCK_DGRAM, linuxUnixSocketStateListen)
@@ -66,7 +87,7 @@ func TestRewriteSocketMetadataPreservesExternalUnixSocketPeer(t *testing.T) {
 		Entries: []*crit.CriuEntry{{Message: client}, {Message: external}},
 	}
 
-	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321)
+	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321, true)
 	if err != nil {
 		t.Fatalf("rewrite socket metadata: %v", err)
 	}
@@ -87,7 +108,7 @@ func TestRewriteSocketMetadataRejectsMissingUnixSocketPeer(t *testing.T) {
 	entry.Usk.Peer = proto.Uint32(4242)
 	image := &crit.CriuImage{Entries: []*crit.CriuEntry{{Message: entry}}}
 
-	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321)
+	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321, true)
 	if err == nil || !strings.Contains(err.Error(), "unresolved peer inode 4242") {
 		t.Fatalf("rewrite socket metadata error = %v", err)
 	}
@@ -102,7 +123,7 @@ func TestRewriteSocketMetadataRejectsMissingUnixSocketInode(t *testing.T) {
 
 	_, _, err := rewriteSocketMetadata(&crit.CriuImage{
 		Entries: []*crit.CriuEntry{{Message: entry}},
-	}, 987654321)
+	}, 987654321, true)
 	if err == nil || !strings.Contains(err.Error(), "missing inode metadata") {
 		t.Fatalf("rewrite socket metadata error = %v", err)
 	}
@@ -130,6 +151,7 @@ func TestPrepareRestoreImageDirRewritesObservedSocketTopology(t *testing.T) {
 		checkpointPath,
 		987654321,
 		t.TempDir(),
+		true,
 		mounter.mount,
 	)
 	if err != nil {
@@ -230,6 +252,7 @@ func TestPrepareRestoreImageDirWithoutRewritesUsesCheckpointDirectly(t *testing.
 		checkpointPath,
 		987654321,
 		t.TempDir(),
+		true,
 		mounter.mount,
 	)
 	if err != nil {
@@ -267,7 +290,7 @@ func TestRewriteSocketMetadataRejectsUnexpectedEntryTypes(t *testing.T) {
 	image := &crit.CriuImage{
 		Entries: []*crit.CriuEntry{{Message: &sk_unix.UnixSkEntry{}}},
 	}
-	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321)
+	reservationFDs, rewritten, err := rewriteSocketMetadata(image, 987654321, true)
 	if err == nil || !strings.Contains(err.Error(), "unexpected files.img entry 0 type") {
 		t.Fatalf("rewrite socket metadata error = %v", err)
 	}
@@ -296,6 +319,7 @@ func TestPrepareRestoreImageDirConcurrentRewriteMetadataIsIndependent(t *testing
 				checkpointPath,
 				restoreID,
 				t.TempDir(),
+				true,
 				mounter.mount,
 			)
 			results <- result{path: path, cleanup: cleanup, err: err}

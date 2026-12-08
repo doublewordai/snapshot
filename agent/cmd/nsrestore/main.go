@@ -41,6 +41,7 @@ func main() {
 	lsmProfile := flag.String("lsm-profile", "", "CRIU lsm_profile for the restored processes")
 	lsmMountContext := flag.String("lsm-mount-context", "", "CRIU lsm_mount_context for the mounts CRIU recreates")
 	targetPodIP := flag.String("target-pod-ip", "", "Restore pod IP for CRIU TCP socket remapping")
+	privateNetworkNamespace := flag.Bool("private-network-namespace", false, "No other restore of this checkpoint shares the restored process's network namespace")
 	bundleDir := flag.String("bundle-dir", nsmount.SnapshotBinDst, "Path where the agent binary bundle is mounted in this namespace")
 	flag.Parse()
 
@@ -53,13 +54,14 @@ func main() {
 	}
 
 	opts := executor.RestoreOptions{
-		CheckpointPath:  *checkpointPath,
-		CUDADeviceMap:   *cudaDeviceMap,
-		CgroupRoot:      *cgroupRoot,
-		LSMProfile:      *lsmProfile,
-		LSMMountContext: *lsmMountContext,
-		TargetPodIP:     *targetPodIP,
-		BundleDir:       *bundleDir,
+		CheckpointPath:          *checkpointPath,
+		CUDADeviceMap:           *cudaDeviceMap,
+		CgroupRoot:              *cgroupRoot,
+		LSMProfile:              *lsmProfile,
+		LSMMountContext:         *lsmMountContext,
+		TargetPodIP:             *targetPodIP,
+		PrivateNetworkNamespace: *privateNetworkNamespace,
+		BundleDir:               *bundleDir,
 	}
 
 	var err error

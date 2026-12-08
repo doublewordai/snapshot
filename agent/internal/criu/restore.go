@@ -39,12 +39,14 @@ var physicalNVIDIADeviceName = regexp.MustCompile(`^nvidia[0-9]+$`)
 // resources, and calls go-criu Restore. Returns the namespace-relative PID.
 // preRestore, if set, runs once CRIU has checked its options and before it
 // creates any process or mount; an error from it aborts the restore.
+// renameAbstractSockets is described at prepareRestoreImageDir.
 // The report is filled as far as the restore got, also on error.
 func ExecuteRestore(
 	criuOpts *criurpc.CriuOpts,
 	m *types.CheckpointManifest,
 	checkpointPath string,
 	bundleDir string,
+	renameAbstractSockets bool,
 	preRestore func() error,
 	log logr.Logger,
 ) (int32, func() error, RestoreReport, error) {
@@ -61,7 +63,7 @@ func ExecuteRestore(
 		return 0, nil, report, err
 	}
 	prepareStart := time.Now()
-	imageDirPath, removeImageDir, err := prepareRestoreImageDir(checkpointPath, scratchDir)
+	imageDirPath, removeImageDir, err := prepareRestoreImageDir(checkpointPath, scratchDir, renameAbstractSockets)
 	report.Prepare = time.Since(prepareStart)
 	if err != nil {
 		removeScratch()

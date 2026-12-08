@@ -31,6 +31,11 @@ Snapshot currently focuses on inference cold-start; further use cases are on the
   restore of such a snapshot into a Pod without `hostUsers: false` fails in
   CRIU, which cannot join the restore Pod's network namespace from the source
   Pod's user namespace.
+- A checkpoint that is restored into several containers of one Pod, or into a
+  Pod that uses the host network, gets new names for its abstract UNIX sockets,
+  so that the restored processes do not collide. A peer that kept an old name in
+  memory cannot reach that socket. For NCCL, the first connection that was not
+  open at the checkpoint fails with `Connection refused`.
 - A Pod gets one restore. If a restored container starts again, for example
   under `restartPolicy: Always` after the restored process exits, the node
   agent deletes the Pod so that its controller replaces it. Retrying a restore

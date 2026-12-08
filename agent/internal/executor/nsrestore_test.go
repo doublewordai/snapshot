@@ -46,7 +46,7 @@ func stubCRIURestore(t *testing.T, selinux *fakeSELinux, runCRIU func(preRestore
 	originalExpose, originalRestore := exposeLSMForRestoreFunc, executeCRIURestoreFunc
 	t.Cleanup(func() { exposeLSMForRestoreFunc, executeCRIURestoreFunc = originalExpose, originalRestore })
 	exposeLSMForRestoreFunc = selinux.expose
-	executeCRIURestoreFunc = func(_ *criurpc.CriuOpts, _ *types.CheckpointManifest, _, _ string,
+	executeCRIURestoreFunc = func(_ *criurpc.CriuOpts, _ *types.CheckpointManifest, _, _ string, _ bool,
 		preRestore func() error, _ logr.Logger) (int32, func() error, criu.RestoreReport, error) {
 		pid, err := runCRIU(preRestore)
 		return pid, func() error { return nil }, criu.RestoreReport{}, err

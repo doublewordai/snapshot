@@ -128,13 +128,17 @@ func cleanupRestoreMounts(ctx context.Context, mounts []restoreMount, restored b
 
 // RestoreRequest holds the parameters for a restore operation.
 type RestoreRequest struct {
-	ContentUID                  string
-	BasePath                    string
-	ContainerID                 string
-	StartedAt                   time.Time
-	PodName                     string
-	PodNamespace                string
-	TargetPodIP                 string
+	ContentUID   string
+	BasePath     string
+	ContainerID  string
+	StartedAt    time.Time
+	PodName      string
+	PodNamespace string
+	TargetPodIP  string
+	// PrivateNetworkNamespace is set when no other restore of this checkpoint
+	// shares the restore Pod's network namespace: the Pod does not use the
+	// host's network, and the checkpoint is restored into one container.
+	PrivateNetworkNamespace     bool
 	ArtifactContainerName       string
 	DestinationContainerName    string
 	Clientset                   kubernetes.Interface
@@ -876,6 +880,9 @@ func execNSRestore(ctx context.Context, log logr.Logger, req RestoreRequest, sna
 	}
 	if req.TargetPodIP != "" {
 		args = append(args, "--target-pod-ip", req.TargetPodIP)
+	}
+	if req.PrivateNetworkNamespace {
+		args = append(args, "--private-network-namespace")
 	}
 
 	cmd.Args = append(cmd.Args, args...)
