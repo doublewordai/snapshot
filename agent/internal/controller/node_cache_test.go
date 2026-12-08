@@ -229,6 +229,38 @@ func TestExecuteRestoreSendsTheChosenRootAndMode(t *testing.T) {
 	assert.Equal(t, "direct", got.PageBrokerRestoreMode)
 }
 
+// Abstract UNIX socket names are scoped to a network namespace, so a restore
+// keeps them only when no other restore of the checkpoint can share it.
+func TestExecuteRestoreKeepsSocketNamesOnlyInAPrivateNetworkNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		hostNetwork  bool
+		destinations int
+		want         bool
+	}{
+		{name: "one destination", destinations: 1, want: true},
+		{name: "destinations share the Pod", destinations: 2},
+		{name: "host network", hostNetwork: true, destinations: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := restorePod(map[string]string{podcontract.RestoreFromAnnotation: "snapshot-a"})
+			pod.Spec.HostNetwork = tc.hostNetwork
+			w := makeTestController(t, pod)
+			var got executor.RestoreRequest
+			w.restoreFn = func(_ context.Context, _ snapshotruntime.Runtime, _ logr.Logger, req executor.RestoreRequest, _ executor.RestoreMounter) (executor.RestoreResult, error) {
+				got = req
+				return executor.RestoreResult{}, nil
+			}
+			plan := &restorePlan{artifact: &restoreArtifact{}, mappings: make([]podcontract.ContainerMapping, tc.destinations)}
+
+			_, err := w.newRestoreOperation(pod, plan, "main", "container-id", time.Now()).executeRestore(context.Background())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.PrivateNetworkNamespace)
+		})
+	}
+}
+
 // The chart writes this key into the agent's configuration. A node cache that
 // is on must reach the controller as the fixed mount path, and off as empty.
 func TestNodeCacheSettingReachesTheController(t *testing.T) {

@@ -61,6 +61,7 @@ func run(restore func(context.Context, executor.RestoreOptions, logr.Logger) (*e
 		holdFDs = append(holdFDs, fd)
 		return err
 	})
+	privateNetworkNamespace := flag.Bool("private-network-namespace", false, "No other restore of this checkpoint shares the restored process's network namespace")
 	bundleDir := flag.String("bundle-dir", nsmount.SnapshotBinDst, "Path where the agent binary bundle is mounted in this namespace")
 	flag.Parse()
 
@@ -73,14 +74,15 @@ func run(restore func(context.Context, executor.RestoreOptions, logr.Logger) (*e
 	}
 
 	opts := executor.RestoreOptions{
-		CheckpointPath:  *checkpointPath,
-		CUDADeviceMap:   *cudaDeviceMap,
-		CgroupRoot:      *cgroupRoot,
-		LSMProfile:      *lsmProfile,
-		LSMMountContext: *lsmMountContext,
-		TargetPodIP:     *targetPodIP,
-		PeerIPs:         peerIPs,
-		BundleDir:       *bundleDir,
+		CheckpointPath:          *checkpointPath,
+		CUDADeviceMap:           *cudaDeviceMap,
+		CgroupRoot:              *cgroupRoot,
+		LSMProfile:              *lsmProfile,
+		LSMMountContext:         *lsmMountContext,
+		TargetPodIP:             *targetPodIP,
+		PeerIPs:                 peerIPs,
+		PrivateNetworkNamespace: *privateNetworkNamespace,
+		BundleDir:               *bundleDir,
 	}
 
 	if *peerSyncFD >= 0 {

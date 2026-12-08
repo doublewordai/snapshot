@@ -126,6 +126,7 @@ type RestoreRequest struct {
 	PodName                     string
 	PodNamespace                string
 	TargetPodIP                 string
+	PrivateNetworkNamespace     bool
 	HostNetwork                 bool
 	ArtifactContainerName       string
 	DestinationContainerName    string
@@ -950,6 +951,9 @@ func execNSRestore(ctx context.Context, log logr.Logger, req RestoreRequest, sna
 	}
 	if req.TargetPodIP != "" {
 		args = append(args, "--target-pod-ip", req.TargetPodIP)
+	}
+	if req.PrivateNetworkNamespace {
+		args = append(args, "--private-network-namespace")
 	}
 
 	cmd.Args = append(cmd.Args, args...)

@@ -49,6 +49,7 @@ func ExecuteRestore(
 	checkpointPath string,
 	bundleDir string,
 	keep KeepPlan,
+	renameAbstractSockets bool,
 	preRestore func() error,
 	postRestore func() error,
 	log logr.Logger,
@@ -66,7 +67,7 @@ func ExecuteRestore(
 		return 0, nil, report, err
 	}
 	prepareStart := time.Now()
-	imageDirPath, removeImageDir, err := prepareRestoreImageDir(checkpointPath, scratchDir, keep)
+	imageDirPath, removeImageDir, err := prepareRestoreImageDir(checkpointPath, scratchDir, keep, renameAbstractSockets)
 	report.Prepare = time.Since(prepareStart)
 	if err != nil {
 		removeScratch()

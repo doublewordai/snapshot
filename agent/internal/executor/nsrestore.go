@@ -45,6 +45,10 @@ type RestoreOptions struct {
 	// agent that CRIU has restored every process and socket, and waits, before
 	// any of them runs, until the agent lets it continue.
 	PeerSync *os.File
+	// PrivateNetworkNamespace is set when no other restore of this checkpoint
+	// shares the restored process's network namespace, so its abstract UNIX
+	// sockets keep their names.
+	PrivateNetworkNamespace bool
 	// BundleDir is the path where the agent's binary bundle is mounted inside this namespace.
 	BundleDir string
 	// Relay, for a member of a pod group, runs the cuInterpose coordinator as
@@ -371,7 +375,7 @@ func runCRIURestore(
 			log.Error(err, "failed to remove the LSM mounts for CRIU")
 		}
 	}()
-	pid, cleanup, report, err := executeCRIURestoreFunc(criuOpts, m, opts.CheckpointPath, opts.BundleDir, opts.Keep, hideLSM, opts.postRestore(), log)
+	pid, cleanup, report, err := executeCRIURestoreFunc(criuOpts, m, opts.CheckpointPath, opts.BundleDir, opts.Keep, !opts.PrivateNetworkNamespace, hideLSM, opts.postRestore(), log)
 	if err != nil {
 		return 0, nil, criu.RestoreReport{}, failStep(StepRestoreCRIU, err)
 	}
