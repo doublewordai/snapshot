@@ -104,6 +104,7 @@ data:
       timeoutSeconds: {{ .Values.config.checkpoint.timeoutSeconds }}
       checkpointTimeoutSeconds: {{ .Values.config.checkpoint.timeoutSeconds }}
       defaultRetryLimit: {{ .Values.config.checkpoint.defaultRetryLimit | default 0 }}
+      cudaCallTimeoutSeconds: {{ .Values.config.checkpoint.cudaCallTimeoutSeconds | default 300 }}
 
     restore:
       timeoutSeconds: {{ .Values.config.restore.timeoutSeconds }}

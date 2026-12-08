@@ -148,6 +148,10 @@ const DefaultCheckpointTimeoutSeconds = 3600
 // DefaultCheckpointRetryLimit keeps retry opt-in, so upgrading changes no existing capture.
 const DefaultCheckpointRetryLimit = 0
 
+// DefaultCUDACallTimeoutSeconds bounds one CUDA call that returns a serving source its GPUs. One
+// process of an 8-GPU B300 source restores in about half a minute.
+const DefaultCUDACallTimeoutSeconds = 300
+
 // maxTimeoutSeconds is the largest value that survives conversion to a time.Duration, which counts
 // nanoseconds in an int64. Past it the multiplication wraps negative, and a negative timeout reads
 // as "no timeout" at every call site — so an absurd value would silently remove the bound it asked
@@ -166,6 +170,11 @@ type CheckpointSpec struct {
 	// falls back to, not a ceiling on what one may ask for: a request may set its own up to
 	// MaxCheckpointRetryLimit, and so may this. Absent is read as DefaultCheckpointRetryLimit.
 	DefaultRetryLimit *int `yaml:"defaultRetryLimit"`
+
+	// CUDACallTimeoutSeconds bounds each CUDA call that hands a serving source its GPUs back after a
+	// capture. NVIDIA does not define a process's state after such a call is interrupted, so an
+	// expired call ends the handback and the source. Absent is read as DefaultCUDACallTimeoutSeconds.
+	CUDACallTimeoutSeconds *int `yaml:"cudaCallTimeoutSeconds"`
 }
 
 // ResolveRetryLimit reports the retries a capture may take. The request's own value wins when it
@@ -189,6 +198,15 @@ func (c *CheckpointSpec) CheckpointTimeout() time.Duration {
 	return time.Duration(*c.TimeoutSeconds) * time.Second
 }
 
+// CUDACallTimeout bounds one CUDA call of a serving source's handback, defaulting when the config
+// omits it.
+func (c *CheckpointSpec) CUDACallTimeout() time.Duration {
+	if c.CUDACallTimeoutSeconds == nil {
+		return DefaultCUDACallTimeoutSeconds * time.Second
+	}
+	return time.Duration(*c.CUDACallTimeoutSeconds) * time.Second
+}
+
 func (c *CheckpointSpec) Validate() error {
 	// Bounded the same as the spec fields, so the cluster default cannot hand a
 	// request more attempts than the request could have asked for itself.
@@ -196,6 +214,12 @@ func (c *CheckpointSpec) Validate() error {
 		return &ConfigError{
 			Field:   "checkpoint.defaultRetryLimit",
 			Message: fmt.Sprintf("checkpoint.defaultRetryLimit must be between 0 and %d", snapshotv1alpha1.MaxCheckpointRetryLimit),
+		}
+	}
+	if c.CUDACallTimeoutSeconds != nil && (*c.CUDACallTimeoutSeconds <= 0 || int64(*c.CUDACallTimeoutSeconds) > maxTimeoutSeconds) {
+		return &ConfigError{
+			Field:   "checkpoint.cudaCallTimeoutSeconds",
+			Message: fmt.Sprintf("checkpoint.cudaCallTimeoutSeconds must be between 1 and %d", maxTimeoutSeconds),
 		}
 	}
 	if c.TimeoutSeconds == nil {
