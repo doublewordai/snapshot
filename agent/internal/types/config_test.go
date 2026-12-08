@@ -118,10 +118,11 @@ func TestCheckpointSpecDefaultsWhenAbsent(t *testing.T) {
 
 	require.NoError(t, spec.Validate())
 	assert.Equal(t, time.Duration(DefaultCheckpointTimeoutSeconds)*time.Second, spec.CheckpointTimeout())
+	assert.Equal(t, time.Duration(DefaultCUDACallTimeoutSeconds)*time.Second, spec.CUDACallTimeout())
 }
 
 func TestCheckpointSpecRejectsAnExplicitNonPositiveTimeout(t *testing.T) {
-	for _, raw := range []string{"timeoutSeconds: 0\n", "timeoutSeconds: -1\n"} {
+	for _, raw := range []string{"timeoutSeconds: 0\n", "timeoutSeconds: -1\n", "cudaCallTimeoutSeconds: 0\n"} {
 		var spec CheckpointSpec
 		require.NoError(t, yaml.Unmarshal([]byte(raw), &spec))
 		require.Error(t, spec.Validate(), raw)
@@ -130,10 +131,11 @@ func TestCheckpointSpecRejectsAnExplicitNonPositiveTimeout(t *testing.T) {
 
 func TestCheckpointSpecHonoursAnExplicitTimeout(t *testing.T) {
 	var spec CheckpointSpec
-	require.NoError(t, yaml.Unmarshal([]byte("timeoutSeconds: 45\n"), &spec))
+	require.NoError(t, yaml.Unmarshal([]byte("timeoutSeconds: 45\ncudaCallTimeoutSeconds: 20\n"), &spec))
 
 	require.NoError(t, spec.Validate())
 	assert.Equal(t, 45*time.Second, spec.CheckpointTimeout())
+	assert.Equal(t, 20*time.Second, spec.CUDACallTimeout())
 }
 
 // time.Duration counts nanoseconds in an int64, so a large enough seconds value wraps negative and

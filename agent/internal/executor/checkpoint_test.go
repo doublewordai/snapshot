@@ -1242,3 +1242,14 @@ func TestSharedSourceHandbackAfterCaptureFailure(t *testing.T) {
 		})
 	}
 }
+
+// The worker's deadline and the handback's context come from this bound, so it
+// must cover the container lookup, four helper calls per CUDA process and the
+// shared-mapping restore of a coordinated source.
+func TestSourceHandbackBoundCoversEveryCall(t *testing.T) {
+	state := &types.CheckpointContainerSnapshot{CUDAHostPIDs: []int{1, 2, 3, 4, 5, 6, 7, 8}}
+	assert.Equal(t, 33*time.Minute, sourceHandbackBound(state, time.Minute))
+
+	state.CuInterpose = &types.CuInterposeManifest{PIDs: []int{1}}
+	assert.Equal(t, 34*time.Minute, sourceHandbackBound(state, time.Minute))
+}

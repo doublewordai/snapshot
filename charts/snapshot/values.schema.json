@@ -13,6 +13,10 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 10
+            },
+            "cudaCallTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1
             }
           }
         }

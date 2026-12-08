@@ -381,6 +381,9 @@ config:
     # request does not set its own. 0 keeps retry opt-in, so upgrading changes no
     # existing checkpoint's behaviour. 10 is the most either may ask for.
     defaultRetryLimit: 0
+    # Maximum seconds for each CUDA call that returns a serving source its GPUs
+    # after a capture. An expired call ends the handback and the source.
+    cudaCallTimeoutSeconds: 300
 
   restore:
     # Maximum seconds to allow a restore attempt before the agent marks it failed
