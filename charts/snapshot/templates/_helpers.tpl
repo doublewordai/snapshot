@@ -279,7 +279,7 @@ mount both follow it.
      memory limits, so a change to either limit must also roll both. The default
      store name is left out because only the operator reads it. */}}
 {{- define "snapshot.operatorConfigChecksum" -}}
-{{- toYaml (dict "storage" (omit .Values.storage "defaultStoreName") "pageBrokerS3" .Values.pageBroker.s3 "modelStreamer" .Values.pageBroker.transferEngine.modelStreamer "stagingSizeLimit" (include "snapshot.stagingSizeLimit" .)) | sha256sum -}}
+{{- toJson (dict "storage" (omit .Values.storage "defaultStoreName") "pageBrokerS3" .Values.pageBroker.s3 "modelStreamer" .Values.pageBroker.transferEngine.modelStreamer "stagingSizeLimit" (include "snapshot.stagingSizeLimit" .)) | sha256sum -}}
 {{- end -}}
 {{- define "snapshot.modelStreamerConfigPath" -}}{{ include "snapshot.modelStreamerMountDir" . }}/model-streamer.json{{- end -}}
 
@@ -291,7 +291,7 @@ mount both follow it.
      not restart the operator. storage.nodeCache.enabled, the one other value
      config.yaml renders, already changes the pod template. */}}
 {{- define "snapshot.agentConfigChecksum" -}}
-{{- toYaml (dict "config" .Values.config "restoreMode" .Values.pageBroker.restoreMode) | sha256sum -}}
+{{- toJson (dict "config" .Values.config "restoreMode" .Values.pageBroker.restoreMode) | sha256sum -}}
 {{- end -}}
 
 {{/* PageBroker's S3 limits object: the configured limits, with the staging
