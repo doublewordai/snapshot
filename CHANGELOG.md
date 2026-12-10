@@ -162,6 +162,9 @@ commit-level history for each release is on its
   ended, the node agent deletes the Pod, so its controller replaces it instead
   of leaving it in `CrashLoopBackOff`. The agent role gains `delete` on Pods.
   See the [Restore Pod Contract](docs/reference/restore-pod-contract.md).
+- Restore now fails early with a clear error when the agent detects a
+  cgroup v1-only destination. See
+  [Prerequisites](docs/get-started/prerequisites.md#baseline-prerequisites).
 - **Breaking:** the agent timeout values lost their redundant prefixes.
   `config.checkpoint.checkpointTimeoutSeconds` is now
   `config.checkpoint.timeoutSeconds`, and `config.restore.restoreTimeoutSeconds`
