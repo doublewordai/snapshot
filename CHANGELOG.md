@@ -69,6 +69,13 @@ commit-level history for each release is on its
   decompresses. The checkpoint timing summary gives the pages images' size for
   the compression ratio. See [Helm Values](docs/reference/helm-values.md).
 
+- `pageBroker.transferEngine.modelStreamer.restorePreallocate`: with `false`,
+  an S3 restore sizes each staging file instead of reserving it with
+  `posix_fallocate`, so the reader threads allocate pages as they download.
+  Default `true` keeps today's behavior. Earlier PageBroker builds reject the
+  key, so remove it before rolling back. See
+  [Model Streamer configuration](agent/pagebroker/MODEL_STREAMER.md#restore-batching).
+
 - Node cache: with `storage.nodeCache.enabled`, a restore reads a checkpoint
   copy from a directory on its node's local disk, and reads the snapshot store
   when the node holds none. An administrator places and removes the copies.
