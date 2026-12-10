@@ -37,7 +37,7 @@ spec:
         app.kubernetes.io/name: {{ $name }}
       annotations:
         # The webhook reads its binding once at startup; a rebinding rolls it.
-        checksum/binding: {{ omit .Values.daemonset.remoteControlPlane "kubeconfigSecret" | toYaml | sha256sum }}
+        checksum/binding: {{ omit .Values.daemonset.remoteControlPlane "kubeconfigSecret" | toJson | sha256sum }}
     spec:
       serviceAccountName: {{ $name }}
       securityContext:

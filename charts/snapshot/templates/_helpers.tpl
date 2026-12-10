@@ -261,9 +261,13 @@ mount both follow it.
      misattribute their errors to the including template. Includes the
      rendered stagingSizeLimit, not just pageBroker.staging.sizeLimit: the
      default stagingBytes is derived from it together with both containers'
-     memory limits, so a change to either limit must also roll both. */}}
+     memory limits, so a change to either limit must also roll both.
+     The checksums in this chart hash JSON, not YAML: toYaml does not write a
+     map's keys in one order when they mix letters and digits, such as the
+     image digests in config.restore.runtimeFingerprintsV1, so the checksum
+     changed between renders of the same values. toJson sorts the keys. */}}
 {{- define "snapshot.operatorConfigChecksum" -}}
-{{- toYaml (dict "storage" .Values.storage "pageBrokerS3" .Values.pageBroker.s3 "modelStreamer" .Values.pageBroker.transferEngine.modelStreamer "stagingSizeLimit" (include "snapshot.stagingSizeLimit" .)) | sha256sum -}}
+{{- toJson (dict "storage" .Values.storage "pageBrokerS3" .Values.pageBroker.s3 "modelStreamer" .Values.pageBroker.transferEngine.modelStreamer "stagingSizeLimit" (include "snapshot.stagingSizeLimit" .)) | sha256sum -}}
 {{- end -}}
 {{- define "snapshot.modelStreamerConfigPath" -}}{{ include "snapshot.modelStreamerMountDir" . }}/model-streamer.json{{- end -}}
 
@@ -275,7 +279,7 @@ mount both follow it.
      not restart the operator. storage.nodeCache.enabled, the one other value
      config.yaml renders, already changes the pod template. */}}
 {{- define "snapshot.agentConfigChecksum" -}}
-{{- toYaml (dict "config" .Values.config "restoreMode" .Values.pageBroker.restoreMode) | sha256sum -}}
+{{- toJson (dict "config" .Values.config "restoreMode" .Values.pageBroker.restoreMode) | sha256sum -}}
 {{- end -}}
 
 {{/* PageBroker's S3 limits object: the configured limits, with the staging
