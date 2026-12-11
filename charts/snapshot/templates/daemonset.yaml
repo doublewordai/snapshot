@@ -17,6 +17,7 @@
 {{- $kubeletPodsDir := printf "%s/pods" (include "snapshot.kubeletRootDir" .) -}}
 {{- $pageBrokerControlPath := include "snapshot.pageBrokerControlPath" . -}}
 {{- $pageBrokerStagingPath := include "snapshot.pageBrokerStagingPath" . -}}
+{{- $nativeSidecar := semverCompare ">=1.33.0-0" .Capabilities.KubeVersion.Version -}}
 {{- if .Values.daemonset.enabled }}
 {{- if and .Values.daemonset.remoteControlPlane .Values.operator.enabled }}
 {{- fail "remoteControlPlane requires operator.enabled=false on the provider" }}
@@ -72,6 +73,11 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "snapshot.serviceAccountName" . }}
+      {{- if ne .Values.daemonset.terminationGracePeriodSeconds nil }}
+      terminationGracePeriodSeconds: {{ .Values.daemonset.terminationGracePeriodSeconds }}
+      {{- else if $nativeSidecar }}
+      terminationGracePeriodSeconds: {{ max 30 .Values.config.checkpoint.timeoutSeconds }}
+      {{- end }}
       hostPID: true
       hostIPC: true
       hostNetwork: true
@@ -103,33 +109,9 @@ spec:
       # when empty, for nodes where that runtime is containerd's default.
       runtimeClassName: {{ . | quote }}
       {{- end }}
-      {{- if .Values.seccomp.deploy }}
+      {{- if and .Values.seccomp.deploy (not $nativeSidecar) }}
       initContainers:
-        # Deploy seccomp profile to host before starting the agent
-        # This profile blocks io_uring syscalls that CRIU doesn't support
-        {{- $initImage := .Values.daemonset.initContainer.image | default "busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0" }}
-        - name: deploy-seccomp
-          image: {{ $initImage }}
-          # A digest cannot move, so re-pulling it every start is wasted work;
-          # anything else can, so keep pulling.
-          imagePullPolicy: {{ .Values.daemonset.initContainer.imagePullPolicy | default (contains "@sha256:" $initImage | ternary "IfNotPresent" "Always") }}
-          {{- with .Values.daemonset.initContainer.resources }}
-          resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          command:
-            - sh
-            - -c
-            - |
-              mkdir -p /host-seccomp/profiles
-              cp /seccomp-profiles/block-iouring.json /host-seccomp/profiles/block-iouring.json
-              echo "Deployed seccomp profile to /var/lib/kubelet/seccomp/profiles/block-iouring.json"
-          volumeMounts:
-            - name: seccomp-profiles
-              mountPath: /seccomp-profiles
-              readOnly: true
-            - name: host-seccomp
-              mountPath: /host-seccomp
+        {{- include "snapshot.seccompInitContainer" . | nindent 8 }}
       {{- end }}
       containers:
         - name: agent
@@ -221,7 +203,17 @@ spec:
             {{- end }}
           resources:
             {{- toYaml .Values.daemonset.resources | nindent 12 }}
+      {{- if $nativeSidecar }}
+      initContainers:
+        {{- if .Values.seccomp.deploy }}
+        {{- include "snapshot.seccompInitContainer" . | nindent 8 }}
+        {{- end }}
+      {{- end }}
         - name: pagebroker
+          {{- if $nativeSidecar }}
+          # Keep the artifact store running while the agent returns GPUs and publishes the checkpoint.
+          restartPolicy: Always
+          {{- end }}
           image: "{{ .Values.image.pageBroker.repository }}:{{ .Values.image.agent.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pageBroker.pullPolicy }}
           # CustomStorage operates on the workload's CUDA processes and device mappings.

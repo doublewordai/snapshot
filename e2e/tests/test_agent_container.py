@@ -65,12 +65,17 @@ def test_agent_log_dump_names_the_agent_container(monkeypatch):
     assert calls == [("test-ns", "agent-pod", "agent")]
 
 
-def test_snapshot_pod_log_dump_reads_every_container(monkeypatch):
+@pytest.mark.parametrize("native_sidecar", [False, True])
+def test_snapshot_pod_log_dump_reads_every_container(monkeypatch, native_sidecar):
+    broker = SimpleNamespace(name="pagebroker", restart_policy="Always")
+    containers = [SimpleNamespace(name="agent")]
+    if not native_sidecar:
+        containers.append(broker)
     agent = SimpleNamespace(
         metadata=SimpleNamespace(name="agent-pod"),
         status=SimpleNamespace(phase="Running"),
         spec=SimpleNamespace(
-            containers=[SimpleNamespace(name="pagebroker"), SimpleNamespace(name="agent")]
+            containers=containers, init_containers=[broker] if native_sidecar else []
         ),
     )
     core = SimpleNamespace(
@@ -87,23 +92,28 @@ def test_snapshot_pod_log_dump_reads_every_container(monkeypatch):
 
     lifecycle.print_snapshot_controller_logs(CONFIG)
 
-    assert calls == [("agent-pod", "pagebroker"), ("agent-pod", "agent")]
+    assert calls == [("agent-pod", "agent"), ("agent-pod", "pagebroker")]
 
 
 def daemonset_container_names() -> list[str]:
-    """Container names from the agent DaemonSet, excluding init containers.
+    """Names of the app containers and restartable sidecars in the DaemonSet.
 
     Read out of the template rather than a rendered chart so this needs no
     Helm; the names are plain YAML even where the surrounding fields are not.
     """
     names: list[str] = []
     section = None
+    container = None
     for line in DAEMONSET.read_text(encoding="utf-8").splitlines():
         if match := re.fullmatch(r" {6}(\w+):", line):
             section = match.group(1)
+            container = None
         elif match := re.fullmatch(r" {8}- name: ([\w-]+)", line):
+            container = match.group(1)
             if section == "containers":
-                names.append(match.group(1))
+                names.append(container)
+        elif section == "initContainers" and container and line.strip() == "restartPolicy: Always":
+            names.append(container)
     return names
 
 

@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ktypes "k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/waitgroup"
 	corev1apply "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
@@ -97,6 +98,7 @@ type NodeController struct {
 
 	// capturingContainers maps "<pod UID>/<container>" to the work order that is checkpointing it.
 	capturingContainers sync.Map
+	activeCaptures      waitgroup.SafeWaitGroup
 
 	// checkpointGates holds a *checkpointGate per work order, while the agent waits for its
 	// source container to be ready for the checkpoint.
@@ -383,6 +385,21 @@ func newDefaultController(
 // whose runtime cannot run it. Call it before Run.
 func (w *NodeController) RestoreWithoutProxy() {
 	w.withoutProxy = true
+}
+
+// DrainOnShutdown keeps the controller and NRI plugin running until admitted captures
+// finish publishing their results. A component failure can still stop the agent immediately.
+func (w *NodeController) DrainOnShutdown(shutdown context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(shutdown))
+	stop := context.AfterFunc(shutdown, func() {
+		w.log.Info("Draining active captures before agent shutdown")
+		w.activeCaptures.Wait()
+		cancel()
+	})
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // Run starts the local pod informers and processes checkpoint/restore events.
@@ -1791,6 +1808,12 @@ func (w *NodeController) runCaptureQueue(ctx context.Context) {
 // meanwhile collapse into one redelivery after Done.
 func (w *NodeController) processCaptureQueueItem(ctx context.Context, name string) {
 	defer w.captureQueue.Done(name)
+	// Wait closes admission atomically. The replacement agent lists any work
+	// left here before this agent reserved or disturbed its source.
+	if err := w.activeCaptures.Add(1); err != nil {
+		return
+	}
+	defer w.activeCaptures.Done()
 	// A panic here would otherwise kill every other capture and restore on
 	// this node.
 	defer recoverPanic(w.log, "capture work order", func(err error) {

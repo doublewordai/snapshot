@@ -221,7 +221,7 @@ def assert_no_restarts_or_panics(ctx: UpgradeContext) -> None:
     problems = []
     for component in (OPERATOR, AGENT):
         for pod in snapshot_pods(ctx, component):
-            for status in pod.status.container_statuses or []:
+            for status in k8s.long_running_statuses(pod):
                 if status.restart_count:
                     problems.append(f"{pod.metadata.name}/{status.name} restarted {status.restart_count}x")
                 logs = k8s.pod_logs(
@@ -245,7 +245,7 @@ def warning_events(ctx: UpgradeContext, since: datetime) -> list[str]:
 
 
 def pagebroker_problem(pod: client.V1Pod, agent_tag: str, chart_deploys_pagebroker: bool) -> str | None:
-    containers = {container.name: container for container in pod.spec.containers}
+    containers = {container.name: container for container in k8s.long_running_containers(pod.spec)}
     if image_tag(containers[AGENT_CONTAINER].image) != agent_tag:
         return None
     pagebroker = containers.get(PAGEBROKER_CONTAINER)
@@ -261,7 +261,7 @@ def pagebroker_problem(pod: client.V1Pod, agent_tag: str, chart_deploys_pagebrok
 
 
 def assert_pagebroker_matches_chart(ctx: UpgradeContext) -> None:
-    template = agent_daemonset(ctx).spec.template.spec.containers
+    template = k8s.long_running_containers(agent_daemonset(ctx).spec.template.spec)
     chart_deploys_pagebroker = any(container.name == PAGEBROKER_CONTAINER for container in template)
     problems = [
         problem
