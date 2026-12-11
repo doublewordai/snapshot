@@ -44,6 +44,10 @@ permissions:
 jobs:
   e2e:
     name: Run Snapshot e2e tests in vCluster
+    # This workflow tests through NVIDIA's deployment runner and cluster, which
+    # forks do not have. Its jobs would otherwise wait for a runner until
+    # GitHub cancels them.
+    if: github.repository == 'ai-dynamo/snapshot'
     runs-on: prod-deploy-tester-v1
     # The suite's own 60 minutes plus waiting for a suite slot.
     timeout-minutes: 245
