@@ -72,6 +72,10 @@ env:
 jobs:
   upgrade-gate:
     name: Select upgrade pairs
+    # This workflow tests through NVIDIA's deployment runner and cluster, which
+    # forks do not have. Its jobs would otherwise wait for a runner until
+    # GitHub cancels them.
+    if: github.repository == 'ai-dynamo/snapshot'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
