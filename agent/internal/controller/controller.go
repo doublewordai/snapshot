@@ -75,7 +75,7 @@ type NodeController struct {
 	writeControlSentinelFn     func(int, string, []byte) error
 	writePodControlSentinelFn  func(string, string, string, []byte) error
 	podControlSentinelExistsFn func(string, string, ...string) (bool, error)
-	controlSentinelExistsFn    func(int, string) (bool, error)
+	readControlSentinelFn      func(int, string) ([]byte, error)
 	sendSignalFn               func(logr.Logger, int, syscall.Signal, string) error
 	// hostProcPath is where the agent reads the node's processes; tests point it elsewhere.
 	hostProcPath string
@@ -355,18 +355,18 @@ func newDefaultController(
 		podControlSentinelExistsFn: func(podUID, container string, names ...string) (bool, error) {
 			return snapshotruntime.PodControlSentinelExists(cfg.KubeletRootDir, podUID, container, names...)
 		},
-		controlSentinelExistsFn: snapshotruntime.ControlSentinelExists,
-		sendSignalFn:            snapshotruntime.SendSignalToPID,
-		hostProcPath:            snapshotruntime.HostProcPath,
-		servingSpaceFn:          executor.CheckServingCaptureSpace,
-		stagingCapacityFn:       snapshotruntime.StagingCapacity,
-		minimumImageSizeFn:      snapshotruntime.MinimumImageSize,
-		reviveGPUProcessesFn:    cuda.ReviveProcessTree,
-		compareFn:               compat.Compare,
-		hookExec:                rt,
-		hookHTTP:                lifecyclehooks.NewHTTPClient(),
-		nowFn:                   time.Now,
-		postRestoreWaitFn:       waitOrDone,
+		readControlSentinelFn: snapshotruntime.ReadControlSentinel,
+		sendSignalFn:          snapshotruntime.SendSignalToPID,
+		hostProcPath:          snapshotruntime.HostProcPath,
+		servingSpaceFn:        executor.CheckServingCaptureSpace,
+		stagingCapacityFn:     snapshotruntime.StagingCapacity,
+		minimumImageSizeFn:    snapshotruntime.MinimumImageSize,
+		reviveGPUProcessesFn:  cuda.ReviveProcessTree,
+		compareFn:             compat.Compare,
+		hookExec:              rt,
+		hookHTTP:              lifecyclehooks.NewHTTPClient(),
+		nowFn:                 time.Now,
+		postRestoreWaitFn:     waitOrDone,
 	}
 	if cfg.Storage.NodeCacheEnabled {
 		w.nodeCacheBasePath = types.NodeCacheBasePath
@@ -1460,12 +1460,24 @@ func (op *restoreOperation) recoverCompletedRestore(ctx context.Context) (bool, 
 	if err != nil {
 		return false, fmt.Errorf("resolve restore container before checking completion sentinel: %w", err)
 	}
-	exists, err := op.controller.controlSentinelExistsFn(hostPID, podcontract.RestoreCompleteFile)
+	data, err := op.controller.readControlSentinelFn(hostPID, podcontract.RestoreCompleteFile)
 	if err != nil {
-		return false, fmt.Errorf("check restore completion sentinel: %w", err)
+		return false, fmt.Errorf("read restore completion sentinel: %w", err)
 	}
-	if !exists {
+	if data == nil {
 		return false, nil
+	}
+	completion, err := podcontract.ParseRestoreComplete(data)
+	if err != nil {
+		return false, fmt.Errorf("parse restore completion sentinel: %w", err)
+	}
+	if completion.Attempt != "" {
+		return false, fmt.Errorf("the Pod already completed PodGroupRestore UID %s. Create a new Pod to restore PodSnapshot %s", completion.Attempt, op.artifact.SnapshotName)
+	}
+	// Before contentUID was recorded, a PID-only marker could not prove which
+	// content was restored. Keep accepting it until legacy markers are gone.
+	if completion.ContentUID != "" && string(completion.ContentUID) != op.artifact.ContentUID {
+		return false, fmt.Errorf("the Pod already restored PodSnapshotContent UID %s. Create a new Pod to restore PodSnapshot %s", completion.ContentUID, op.artifact.SnapshotName)
 	}
 	return true, nil
 }
@@ -1555,7 +1567,9 @@ func (op *restoreOperation) completeRestore(ctx context.Context, restored execut
 	placeholderHostPID := restored.PlaceholderHostPID
 	// Any PID inside the container mount namespace reaches the control
 	// volume through /host/proc/<pid>/root.
-	contents := podcontract.FormatRestoreComplete(podcontract.RestoreComplete{PID: restored.RestoredPID})
+	contents := podcontract.FormatRestoreComplete(podcontract.RestoreComplete{
+		PID: restored.RestoredPID, ContentUID: ktypes.UID(op.artifact.ContentUID),
+	})
 	if err := w.writeControlSentinelFn(placeholderHostPID, podcontract.RestoreCompleteFile, contents); err != nil {
 		op.log.Error(err, "Failed to write restore-complete sentinel")
 		op.markRestoreFailed(placeholderHostPID)

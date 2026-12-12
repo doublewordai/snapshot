@@ -215,7 +215,7 @@ func recoveringPod(h *postRestoreHarness) {
 		Status: corev1.ConditionFalse,
 		Reason: podcontract.RestoreReasonInProgress,
 	})
-	h.w.controlSentinelExistsFn = func(int, string) (bool, error) { return true, nil }
+	h.w.readControlSentinelFn = func(int, string) ([]byte, error) { return []byte("pid=1\n"), nil }
 }
 
 func TestPostRestoreAction(t *testing.T) {
@@ -461,4 +461,33 @@ func TestNoPostRestoreLeavesRecoveryAsBefore(t *testing.T) {
 	require.NoError(t, h.run(true))
 	assert.Empty(t, h.recordedEvents())
 	assert.Equal(t, 0, h.restores)
+}
+
+func TestPostRestoreRecoveryRequiresMatchingContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker, wantErr string
+	}{
+		{"same content", "pid=77\ncontentUID=content-b\n", ""},
+		{"previous content", "pid=77\ncontentUID=content-a\n", "already restored PodSnapshotContent UID content-a"},
+		{"group attempt", "pid=77\nattempt=group-a\n", "already completed PodGroupRestore UID group-a"},
+		{"empty marker", "", "parse restore completion sentinel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPostRestoreHarness(t, filePostRestoreSpec(postRestoreMarker))
+			recoveringPod(h)
+			h.plan.artifact.ContentUID = "content-b"
+			h.w.readControlSentinelFn = func(int, string) ([]byte, error) {
+				return []byte(tc.marker), nil
+			}
+			err := h.run(true)
+			require.Zero(t, h.restores)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Empty(t, h.recordedEvents(), "no notification, signal or new marker")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{"marker " + postRestoreMarker}, h.recordedEvents())
+		})
+	}
 }

@@ -119,7 +119,7 @@ func TestRemoteRestoreRevalidatesBeforeExecution(t *testing.T) {
 				}})
 			case "completed before agent restart":
 				f.local.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodConditionType(podcontract.RestoredCondition), Status: corev1.ConditionFalse, Reason: podcontract.RestoreReasonInProgress}}
-				f.controller.controlSentinelExistsFn = func(int, string) (bool, error) { return true, nil }
+				f.controller.readControlSentinelFn = func(int, string) ([]byte, error) { return []byte("pid=1\n"), nil }
 			}
 			err := f.controller.runRestore(ctx, f.local, plan, "main", testContainerID, time.Time{}, name == "completed before agent restart")
 			if name == "success" {
