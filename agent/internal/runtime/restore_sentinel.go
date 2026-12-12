@@ -111,3 +111,20 @@ func restoreSentinelExists(procRoot string, hostPID int, name string) (bool, err
 		return openContainerSentinelDir(procRoot, hostPID, false)
 	})
 }
+
+// ReadRestoreComplete reads the bounded completion marker from the current
+// container, or its control volume for agents predating container tracking.
+func ReadRestoreComplete(hostPID int, legacy bool) ([]byte, error) {
+	var dir *os.File
+	var err error
+	if legacy {
+		dir, err = openContainerControlDir(HostProcPath, hostPID)
+	} else {
+		dir, err = openContainerSentinelDir(HostProcPath, hostPID, false)
+	}
+	if err != nil || dir == nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return readSentinelInDir(dir, podcontract.RestoreCompleteFile)
+}

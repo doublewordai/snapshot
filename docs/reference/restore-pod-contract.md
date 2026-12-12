@@ -262,6 +262,14 @@ container, unless a volume still keeps it from an earlier container. To restore
 such a Pod again, see
 [A Restarted Container Exits with Code 112 and `Restored` Turns `False`](../troubleshooting/restores.md#a-restarted-container-exits-with-code-112-and-restored-turns-false).
 
+For a standalone restore, the agent writes the PodSnapshotContent UID as
+`contentUID` in `restore-complete`. During recovery it uses this UID to verify
+which content the destination container restored. If the requested snapshot
+resolves to different content, the agent reports `RestoreFailed` and leaves
+the running workload alone. Create a new Pod to restore the other snapshot.
+The agent accepts older PID-only markers during upgrades, even though they
+cannot establish which content was restored.
+
 ## Cold start
 
 The agent can ask the proxy to give up on the restore and run the container's

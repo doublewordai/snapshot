@@ -517,7 +517,6 @@ func (h *groupHarness) buildController() (*NodeController, <-chan struct{}) {
 	if hooks.standalonePublish {
 		w.writeRestoreSentinelFn = func(int, string, []byte) error { return nil }
 		w.restoreSentinelExistsFn = func(int, string) (bool, error) { return false, nil }
-		w.controlSentinelExistsFn = func(int, string) (bool, error) { return false, nil }
 	}
 	if h.withoutProxy {
 		w.RestoreWithoutProxy()
