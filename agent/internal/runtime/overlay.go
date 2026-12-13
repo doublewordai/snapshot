@@ -17,8 +17,11 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/go-logr/logr"
+	"github.com/moby/sys/mountinfo"
+	"golang.org/x/sys/unix"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
@@ -27,6 +30,7 @@ import (
 const (
 	rootfsDiffFilename   = "rootfs-diff.tar"
 	deletedFilesFilename = "deleted-files.json"
+	opaqueDirsFilename   = "opaque-dirs.json"
 )
 
 // GetRootFS returns the container's root filesystem path via /host/proc.
@@ -83,18 +87,19 @@ type RootfsDiff struct {
 	KeptBytes int64
 }
 
-// ErrKeptFilesMissing marks a CaptureRootfsDiff failure that may have left a
-// Keep path out of the rootfs diff, because the path is in the upperdir or
-// could not be inspected there.
-var ErrKeptFilesMissing = errors.New("rootfs diff may lack files that must be kept")
+// ErrIncompleteOverlay marks failures that can lose a deletion or a file
+// referenced by CRIU. The agent must not publish such a checkpoint.
+var ErrIncompleteOverlay = errors.New("incomplete rootfs diff")
 
-// CaptureRootfsDiff captures the overlay upperdir to a tar file.
+// CaptureRootfsDiff archives the upperdir and saves its whiteouts in
+// deleted-files.json and its opaque directories in opaque-dirs.json.
+// Whiteout markers are never part of the archive.
 //
 // Files and directories in opts.Keep that are in the upperdir are kept even
 // when they match an exclusion. Keep paths missing from the upperdir, or that
 // would be reached through a symlink there, are skipped. Once a Keep path is
 // found in the upperdir or cannot be inspected, any failure wraps
-// ErrKeptFilesMissing.
+// ErrIncompleteOverlay.
 //
 // The archive is written to a temporary file first and renamed atomically on
 // success, so a partial or failed capture never leaves a corrupt archive at the
@@ -105,11 +110,24 @@ func CaptureRootfsDiff(upperDir, checkpointDir string, opts RootfsDiffOptions) (
 	}
 	keep, err := upperDirEntries(upperDir, opts.Keep)
 	if err != nil {
-		return RootfsDiff{}, fmt.Errorf("%w: %w", ErrKeptFilesMissing, err)
+		return RootfsDiff{}, fmt.Errorf("%w: %w", ErrIncompleteOverlay, err)
 	}
-	diff, err := writeRootfsDiff(upperDir, checkpointDir, opts, keep)
-	if err != nil && len(keep) > 0 {
-		return RootfsDiff{}, fmt.Errorf("%w: %w", ErrKeptFilesMissing, err)
+	deletions, err := findOverlayDeletions(upperDir)
+	if err != nil {
+		return RootfsDiff{}, fmt.Errorf("%w: find deletions: %w", ErrIncompleteOverlay, err)
+	}
+	for _, whiteout := range deletions.whiteouts {
+		delete(keep, whiteout)
+	}
+	if err := writeOverlayList(checkpointDir, deletedFilesFilename, deletions.whiteouts); err != nil {
+		return RootfsDiff{}, fmt.Errorf("%w: record deleted files: %w", ErrIncompleteOverlay, err)
+	}
+	if err := writeOverlayList(checkpointDir, opaqueDirsFilename, deletions.opaque); err != nil {
+		return RootfsDiff{}, fmt.Errorf("%w: record opaque directories: %w", ErrIncompleteOverlay, err)
+	}
+	diff, err := writeRootfsDiff(upperDir, checkpointDir, opts, keep, deletions.whiteouts)
+	if err != nil && (len(keep) > 0 || len(deletions.opaque) > 0) {
+		return RootfsDiff{}, fmt.Errorf("%w: %w", ErrIncompleteOverlay, err)
 	}
 	return diff, err
 }
@@ -117,7 +135,7 @@ func CaptureRootfsDiff(upperDir, checkpointDir string, opts RootfsDiffOptions) (
 // writeRootfsDiff archives the upperdir with the exclusions in opts, appends
 // the keep entries the exclusions left out, and publishes the archive in
 // checkpointDir.
-func writeRootfsDiff(upperDir, checkpointDir string, opts RootfsDiffOptions, keep map[string]int64) (RootfsDiff, error) {
+func writeRootfsDiff(upperDir, checkpointDir string, opts RootfsDiffOptions, keep map[string]int64, markers []string) (RootfsDiff, error) {
 	rootfsDiffPath := filepath.Join(checkpointDir, rootfsDiffFilename)
 
 	tmpFile, err := os.CreateTemp(checkpointDir, rootfsDiffFilename+".*.tmp")
@@ -135,7 +153,9 @@ func writeRootfsDiff(upperDir, checkpointDir string, opts RootfsDiffOptions, kee
 		}
 	}()
 
-	cmd := exec.Command("tar", captureTarArgs(upperDir, tmpPath, opts.Exclusions, opts.BindMountDests)...)
+	args, excludes := captureTarArgs(upperDir, tmpPath, opts, markers)
+	cmd := exec.Command("tar", args...)
+	cmd.Stdin = excludes
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return RootfsDiff{}, fmt.Errorf("tar failed: %w (output: %s)", err, string(output))
@@ -182,15 +202,43 @@ func writeRootfsDiff(upperDir, checkpointDir string, opts RootfsDiffOptions, kee
 // trusted.* is excluded because the archive is cut from the overlay upperdir:
 // it carries trusted.overlay.opaque markers, and re-applying one to the
 // restored container hides the base-image content under it.
-func captureTarArgs(upperDir, outPath string, exclusions types.OverlaySettings, bindMountDests []string) []string {
+func captureTarArgs(upperDir, outPath string, opts RootfsDiffOptions, markers []string) ([]string, io.Reader) {
 	args := []string{"--xattrs", "--xattrs-exclude=trusted.*"}
-	for _, excl := range buildExclusions(exclusions) {
+	for _, excl := range buildExclusions(opts.Exclusions) {
 		args = append(args, "--exclude="+excl)
 	}
-	for _, dest := range bindMountDests {
+	for _, dest := range opts.BindMountDests {
 		args = append(args, "--exclude=."+dest)
 	}
-	return append(args, "-C", upperDir, "-cf", outPath, ".")
+	// A native whiteout occupies the deleted name.
+	excludeArgs, excludes := literalExcludes(markers)
+	args = append(args, excludeArgs...)
+	return append(args, "-C", upperDir, "-cf", outPath, "."), excludes
+}
+
+// literalExcludes returns tar arguments, and the stdin they read, that leave
+// out each of names, relative to the archive root, and everything under it.
+// The names match literally, so they must follow every other --exclude. Most
+// are read from stdin, which keeps long lists off the command line. A name
+// that tar's line splitting or trailing whitespace removal would change is
+// passed as an argument instead.
+func literalExcludes(names []string) ([]string, io.Reader) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	args := []string{"--anchored", "--no-wildcards"}
+	var lines strings.Builder
+	for _, name := range names {
+		if strings.Contains(name, "\n") || strings.TrimSpace(name) != name {
+			args = append(args, "--exclude=./"+name)
+		} else {
+			lines.WriteString("./" + name + "\n")
+		}
+	}
+	if lines.Len() == 0 {
+		return args, nil
+	}
+	return append(args, "--exclude-from=-"), strings.NewReader(lines.String())
 }
 
 // appendTarArgs builds the arguments that append the NUL-separated members
@@ -318,32 +366,44 @@ func buildExclusions(s types.OverlaySettings) []string {
 	return exclusions
 }
 
-// CaptureDeletedFiles finds whiteout files and saves them to a JSON file.
-func CaptureDeletedFiles(upperDir, checkpointDir string) (bool, error) {
-	if upperDir == "" {
-		return false, nil
+// Always write opaque-dirs.json, even when empty. Its presence distinguishes
+// native deletion lists from older checkpoints that guessed from .wh. names.
+func writeOverlayList(checkpointDir, filename string, names []string) error {
+	path := filepath.Join(checkpointDir, filename)
+	if filename == deletedFilesFilename && len(names) == 0 {
+		// A repeat of the dump can reuse the staging directory.
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
-
-	whiteouts, err := findWhiteoutFiles(upperDir)
+	if names == nil {
+		names = []string{}
+	}
+	data, err := json.Marshal(names)
 	if err != nil {
-		return false, fmt.Errorf("failed to find whiteout files: %w", err)
+		return err
 	}
+	return os.WriteFile(path, data, 0644)
+}
 
-	if len(whiteouts) == 0 {
-		return false, nil
+// readOverlayList reads a list writeOverlayList saved. A missing list is empty.
+func readOverlayList(checkpointPath, filename string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(checkpointPath, filename))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-
-	deletedFilesPath := filepath.Join(checkpointDir, deletedFilesFilename)
-	data, err := json.Marshal(whiteouts)
 	if err != nil {
-		return false, fmt.Errorf("failed to marshal whiteouts: %w", err)
+		return nil, fmt.Errorf("read %s: %w", filename, err)
 	}
-
-	if err := os.WriteFile(deletedFilesPath, data, 0644); err != nil {
-		return false, fmt.Errorf("failed to write deleted files: %w", err)
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
-
-	return true, nil
+	if names == nil {
+		return nil, fmt.Errorf("expected a list in %s", filename)
+	}
+	return names, nil
 }
 
 // restoreTarCmd builds the extraction command for a rootfs diff.
@@ -368,58 +428,255 @@ func restoreTarCmd(bundleDir string, args ...string) (*exec.Cmd, error) {
 	return exec.Command(filepath.Join(libcDir, nsmount.BundleLoader), argv...), nil
 }
 
-// ApplyRootfsDiff extracts rootfs-diff.tar into the target root.
+// ApplyOverlay restores only the container root mount. A non-recursive
+// clone exposes the underlying image without any of the placeholder's
+// mounted volumes, checkpoint files or injected binaries. Writes still
+// reach the same writable layer. Closing the fd releases the detached mount.
 //
-// tar reads the archive one 1 MiB record at a time. On NFS that leaves one read
-// in flight per round trip, so prefetchRootfsDiff reads ahead in parallel and
-// tar finds the archive in the page cache.
-func ApplyRootfsDiff(checkpointPath, targetRoot, bundleDir string, log logr.Logger) error {
-	rootfsDiffPath := filepath.Join(checkpointPath, rootfsDiffFilename)
-	archive, err := os.Open(rootfsDiffPath)
-	if os.IsNotExist(err) {
-		log.V(1).Info("No rootfs-diff.tar, skipping")
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("failed to open rootfs diff: %w", err)
-	}
-	defer archive.Close()
-	info, err := archive.Stat()
-	if err != nil {
-		return fmt.Errorf("failed to stat rootfs diff: %w", err)
-	}
-	if info.Size() == 0 {
-		log.V(1).Info("rootfs-diff.tar is empty, skipping")
-		return nil
-	}
-
-	// --skip-old-files: silently skip files that already exist in the restore target.
-	// The rootfs diff only contains overlay upperdir changes (runtime-generated files
-	// like triton caches, tmp files) — base image files should not be overwritten.
-	// --numeric-owner: the restored processes hold the checkpoint's numeric ids;
-	// re-resolving the archived names through the placeholder's passwd database
-	// would remap them.
-	// --xattrs-include: tar's extract mask defaults to user.*, so file
-	// capabilities would be archived and then dropped. The list is enumerated
-	// rather than widened to '*': that would also reapply security.selinux,
-	// which can fail the restore on an SELinux node, and the trusted.overlay.*
-	// markers carried by archives captured before they were excluded.
-	log.Info("Applying rootfs diff", "target", targetRoot, "bytes", info.Size())
-	cmd, err := restoreTarCmd(bundleDir,
-		"--xattrs", "--xattrs-include=user.*", "--xattrs-include=security.capability",
-		"--numeric-owner", "--skip-old-files", "--blocking-factor=2048",
-		"-C", targetRoot, "-xf", rootfsDiffPath)
+// The clone shares its dentries with the root mount, so the kernel still
+// refuses to replace or remove a file that is mounted on in this namespace.
+// Mount points are left alone instead: anything at or under one is hidden
+// from the restored processes. A runtime hook can mount over a file it
+// created in the upperdir without the OCI spec recording the mount.
+func ApplyOverlay(checkpointPath, targetRoot, bundleDir string, log logr.Logger) error {
+	mountPoints, err := mountPointsUnder(targetRoot)
 	if err != nil {
 		return err
 	}
-	// tar prefixes its messages with the path it was invoked by.
+	fd, err := unix.OpenTree(unix.AT_FDCWD, targetRoot, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC)
+	if err != nil {
+		return fmt.Errorf("clone restore root mount: %w", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	root := fmt.Sprintf("/proc/self/fd/%d", fd)
+	return ApplyRootfsDiff(checkpointPath, root, mountPoints, bundleDir, log)
+}
+
+// mountPointsUnder returns the mount points of this mount namespace below
+// root, relative to it.
+func mountPointsUnder(root string) ([]string, error) {
+	mounts, err := mountinfo.GetMounts(nil)
+	if err != nil {
+		return nil, fmt.Errorf("read restore mount points: %w", err)
+	}
+	var mountPoints []string
+	for _, m := range mounts {
+		rel, err := filepath.Rel(root, m.Mountpoint)
+		if err == nil && rel != "." && filepath.IsLocal(rel) {
+			mountPoints = append(mountPoints, rel)
+		}
+	}
+	slices.Sort(mountPoints)
+	return slices.Compact(mountPoints), nil
+}
+
+// Older agents archived native whiteouts as devices and derived their
+// deletion list from ordinary .wh. files. Only trust the archive in that
+// case. The old tar command omitted trusted.* xattrs, so an opaque marker
+// that was not saved cannot be recovered.
+func legacyDeletions(archive *os.File, size int64) (overlayDeletions, error) {
+	var result overlayDeletions
+	reader := tar.NewReader(io.NewSectionReader(archive, 0, size))
+	for {
+		h, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return result, nil
+		}
+		if err != nil {
+			return result, fmt.Errorf("read legacy rootfs diff: %w", err)
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "./"), "/")
+		if name == "" || name == "." {
+			continue
+		}
+		switch h.Typeflag {
+		case tar.TypeChar:
+			if h.Devmajor == 0 && h.Devminor == 0 {
+				result.whiteouts = append(result.whiteouts, name)
+			}
+		case tar.TypeReg:
+			if _, ok := archivedOverlayXattr(h, "whiteout"); ok && h.Size == 0 {
+				result.whiteouts = append(result.whiteouts, name)
+			}
+		case tar.TypeDir:
+			if value, _ := archivedOverlayXattr(h, "opaque"); value == "y" {
+				result.opaque = append(result.opaque, name)
+			}
+		}
+	}
+}
+
+func archivedOverlayXattr(h *tar.Header, key string) (string, bool) {
+	value, ok := h.PAXRecords["SCHILY.xattr.trusted.overlay."+key]
+	if !ok {
+		value, ok = h.PAXRecords["SCHILY.xattr.user.overlay."+key]
+	}
+	return value, ok
+}
+
+// ApplyRootfsDiff extracts the archive on the destination filesystem. Tar
+// must see even the members hidden by mounts: one can carry the only copy
+// of the data for a visible hard link. Rename the visible entries into
+// place without copying their contents a second time.
+func ApplyRootfsDiff(checkpointPath, targetRoot string, mountPoints []string, bundleDir string, log logr.Logger) (retErr error) {
+	var deletions overlayDeletions
+	opaque, err := readOverlayList(checkpointPath, opaqueDirsFilename)
+	if err != nil {
+		return err
+	}
+	if opaque != nil {
+		deletions.opaque = opaque
+		deletions.whiteouts, err = readOverlayList(checkpointPath, deletedFilesFilename)
+		if err != nil {
+			return err
+		}
+	}
+
+	archive, err := os.Open(filepath.Join(checkpointPath, rootfsDiffFilename))
+	var size int64
+	if err == nil {
+		defer archive.Close()
+		info, err := archive.Stat()
+		if err != nil {
+			return fmt.Errorf("failed to stat rootfs diff: %w", err)
+		}
+		size = info.Size()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to open rootfs diff: %w", err)
+	}
+	if size == 0 {
+		if len(opaque) > 0 {
+			return errors.New("missing rootfs diff for opaque directories")
+		}
+		return deletions.apply(targetRoot, mountPoints, log)
+	}
+
+	prefetchRootfsDiff(archive, size)
+	var markers []string
+	if opaque == nil {
+		log.Info("Reading deletions from an older archive. Recapture if the workload removed and recreated image directories")
+		deletions, err = legacyDeletions(archive, size)
+		if err != nil {
+			return err
+		}
+		markers = deletions.whiteouts
+	}
+	log.Info("Applying rootfs diff", "target", targetRoot, "bytes", size, "mountPoints", len(mountPoints))
+	stage, err := os.MkdirTemp(targetRoot, ".snapshot-rootfs-")
+	if err != nil {
+		return fmt.Errorf("stage rootfs diff: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(stage); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("clean up rootfs diff: %w", err))
+		}
+	}()
+	if err := extractRootfsDiff(archive, stage, markers, bundleDir); err != nil {
+		return err
+	}
+	if err := deletions.apply(targetRoot, mountPoints, log); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(targetRoot)
+	if err != nil {
+		return fmt.Errorf("open restore root: %w", err)
+	}
+	defer root.Close()
+	return mergeRootfs(root, filepath.Base(stage), ".", mountPoints, deletions.opaque)
+}
+
+func extractRootfsDiff(archive *os.File, stage string, markers []string, bundleDir string) error {
+	dir, err := os.Open(stage)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+
+	// Keep the staging root private. Restore numeric ownership and file
+	// capabilities without importing SELinux labels or overlay markers.
+	excludeArgs, excludes := literalExcludes(markers)
+	args := append([]string{
+		"--xattrs", "--xattrs-include=user.*", "--xattrs-include=security.capability",
+		"--xattrs-exclude=user.overlay.*", "--numeric-owner", "--no-overwrite-dir", "--blocking-factor=2048",
+	}, excludeArgs...)
+	// Pass the same archive we inspected. ReadAt and the section reader
+	// leave the file offset at zero. ExtraFiles starts at descriptor 3.
+	cmd, err := restoreTarCmd(bundleDir, append(args, "-C", "/proc/self/fd/3", "-xf", "/proc/self/fd/4")...)
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = excludes
+	cmd.ExtraFiles = []*os.File{dir, archive}
 	output := NewProcessOutput(os.Stderr, filepath.Join(bundleDir, nsmount.BundleTar)+":")
 	output.Attach(cmd)
-	prefetchRootfsDiff(archive, info.Size())
 	if err := cmd.Run(); err != nil {
 		return WithDetail(fmt.Errorf("tar extract failed: %w", err), output.Detail())
 	}
 	return nil
+}
+
+// Move complete subtrees whenever possible. Descend only where both
+// directories exist so unrelated image files and mount points survive.
+func mergeRootfs(root *os.Root, stage, parent string, mountPoints, opaque []string) error {
+	dir, err := root.Open(filepath.Join(stage, parent))
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := filepath.Join(parent, entry.Name())
+		if name == stage {
+			return fmt.Errorf("archive conflicts with staging directory %q", stage)
+		}
+		if underMountPoint(name, mountPoints) {
+			continue
+		}
+		dst, err := root.Lstat(name)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if dst != nil && dst.IsDir() && entry.IsDir() {
+			if err := mergeRootfs(root, stage, name, mountPoints, opaque); err != nil {
+				return err
+			}
+			// Only an opaque directory with a mount below it survives
+			// deletion. Keep its inode but restore its owner and mode.
+			if slices.Contains(opaque, name) {
+				if err := restoreDirectoryMode(root, filepath.Join(stage, name), name); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if dst != nil && dst.IsDir() != entry.IsDir() {
+			if holdsMountPoint(name, mountPoints) {
+				return fmt.Errorf("cannot replace %q containing a mount point", name)
+			}
+			if err := root.RemoveAll(name); err != nil {
+				return err
+			}
+		}
+		if err := root.Rename(filepath.Join(stage, name), name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func restoreDirectoryMode(root *os.Root, source, target string) error {
+	info, err := root.Stat(source)
+	if err != nil {
+		return err
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if err := root.Chown(target, int(stat.Uid), int(stat.Gid)); err != nil {
+		return err
+	}
+	return root.Chmod(target, info.Mode())
 }
 
 // On NFS, four 4 MiB readers bring a cold 3.4 GB archive in as fast as tar
@@ -450,66 +707,175 @@ func prefetchRootfsDiff(f *os.File, size int64) {
 	}
 }
 
-// ApplyDeletedFiles removes files marked as deleted in the checkpoint.
-func ApplyDeletedFiles(checkpointPath, targetRoot string, log logr.Logger) error {
-	deletedFilesPath := filepath.Join(checkpointPath, deletedFilesFilename)
-	data, err := os.ReadFile(deletedFilesPath)
-	if os.IsNotExist(err) {
+func (d overlayDeletions) apply(targetRoot string, mountPoints []string, log logr.Logger) error {
+	if len(d.whiteouts) == 0 && len(d.opaque) == 0 {
 		return nil
 	}
+	root, err := os.OpenRoot(targetRoot)
 	if err != nil {
-		return fmt.Errorf("failed to read deleted files: %w", err)
+		return fmt.Errorf("open restore root: %w", err)
 	}
-
-	var deletedFiles []string
-	if err := json.Unmarshal(data, &deletedFiles); err != nil {
-		return fmt.Errorf("failed to parse deleted files: %w", err)
+	defer root.Close()
+	skipped := 0
+	remove := func(names []string) (int, error) {
+		count := 0
+		for _, name := range names {
+			if !fs.ValidPath(name) || name == "." {
+				log.V(1).Info("Skipping invalid deleted file entry", "entry", name)
+				continue
+			}
+			if underMountPoint(name, mountPoints) {
+				skipped++
+				continue
+			}
+			if err := removeOutsideMounts(root, name, mountPoints); err != nil {
+				return count, fmt.Errorf("remove deleted file %q: %w", name, err)
+			}
+			count++
+		}
+		return count, nil
 	}
-
-	count := 0
-	targetRootAbs, err := filepath.Abs(targetRoot)
+	emptied, err := remove(d.opaque)
 	if err != nil {
-		return fmt.Errorf("failed to resolve target root %s: %w", targetRoot, err)
+		return err
 	}
-	// "/" already ends in a separator, and "//" would match no entry at all.
-	targetRootPrefix := targetRootAbs
-	if !strings.HasSuffix(targetRootPrefix, string(os.PathSeparator)) {
-		targetRootPrefix += string(os.PathSeparator)
+	removed, err := remove(d.whiteouts)
+	if err != nil {
+		return err
 	}
-	for _, f := range deletedFiles {
-		if f == "" {
-			continue
-		}
-		target := filepath.Join(targetRoot, f)
-		targetAbs, err := filepath.Abs(target)
-		if err != nil || (targetAbs != targetRootAbs && !strings.HasPrefix(targetAbs, targetRootPrefix)) {
-			log.V(1).Info("Skipping out-of-root deleted file entry", "entry", f)
-			continue
-		}
-		// Lstat, so a listed symlink whose target is also gone is still removed.
-		if _, err := os.Lstat(target); os.IsNotExist(err) {
-			continue
-		} else if err != nil {
-			log.V(1).Info("Could not stat deleted file target", "path", target, "error", err)
-			continue
-		}
-		if err := os.RemoveAll(target); err != nil {
-			log.V(1).Info("Could not delete file", "path", target, "error", err)
-			continue
-		}
-		count++
-	}
-	log.Info("Deleted files applied", "count", count)
+	log.Info("Deleted files applied", "count", removed, "opaqueDirs", emptied, "underMountPoints", skipped)
 	return nil
 }
 
-// findWhiteoutFiles finds overlay whiteout files in the upperdir.
-//
-// Kernel overlayfs records a deletion in the upperdir as a 0/0 character
-// device under the deleted name, never as a ".wh."-prefixed file, so a ".wh."
-// name there is an ordinary file the workload created and must not turn into
-// a deletion on restore. Detecting the device is tracked in #676; until then
-// no deletions are reported.
-func findWhiteoutFiles(upperDir string) ([]string, error) {
-	return nil, nil
+// underMountPoint reports whether name is one of mountPoints or below one.
+func underMountPoint(name string, mountPoints []string) bool {
+	return slices.ContainsFunc(mountPoints, func(mountPoint string) bool {
+		return name == mountPoint || strings.HasPrefix(name, mountPoint+"/")
+	})
+}
+
+func holdsMountPoint(name string, mountPoints []string) bool {
+	return slices.ContainsFunc(mountPoints, func(mountPoint string) bool {
+		return strings.HasPrefix(mountPoint, name+"/")
+	})
+}
+
+// Remove the opaque directory itself so the archive supplies its ownership
+// and mode. A directory that holds a mount point keeps the path to it.
+func removeOutsideMounts(root *os.Root, name string, mountPoints []string) error {
+	if !holdsMountPoint(name, mountPoints) {
+		return root.RemoveAll(name)
+	}
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("expected a directory above a mount point at %q", name)
+	}
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	children, err := dir.Readdirnames(-1)
+	_ = dir.Close()
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		child = filepath.Join(name, child)
+		if underMountPoint(child, mountPoints) {
+			continue
+		}
+		if err := removeOutsideMounts(root, child, mountPoints); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// overlayDeletions describes what the upperdir hides from the image.
+type overlayDeletions struct {
+	// whiteouts name the image paths to remove on restore. Each whiteout
+	// occupies the name it deletes and is left out of the archive.
+	whiteouts []string
+	opaque    []string // directories whose image contents to remove on restore
+}
+
+// findOverlayDeletions finds the whiteouts and opaque directories of a kernel
+// OverlayFS upperdir. OverlayFS never marks a deletion with a .wh. file, so
+// such a file is ordinary workload data.
+func findOverlayDeletions(upperDir string) (overlayDeletions, error) {
+	var result overlayDeletions
+	err := filepath.Walk(upperDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || path == upperDir {
+			return err
+		}
+		var deleted bool
+		if info.IsDir() {
+			deleted, err = isOverlayOpaque(path)
+		} else {
+			deleted, err = isOverlayWhiteout(path, info)
+		}
+		if err != nil || !deleted {
+			return err
+		}
+		rel, err := filepath.Rel(upperDir, path)
+		if err != nil {
+			return err
+		}
+		// JSON replaces invalid UTF-8. Never delete a different path.
+		if !fs.ValidPath(rel) {
+			return fmt.Errorf("deleted path %q is not valid UTF-8, which the deletion list cannot record", rel)
+		}
+		if info.IsDir() {
+			result.opaque = append(result.opaque, rel)
+		} else {
+			result.whiteouts = append(result.whiteouts, rel)
+		}
+		return nil
+	})
+	return result, err
+}
+
+// OverlayFS uses a 0:0 character device or an empty regular file with a
+// whiteout xattr.
+func isOverlayWhiteout(path string, info os.FileInfo) (bool, error) {
+	if info.Mode()&os.ModeCharDevice != 0 {
+		return info.Sys().(*syscall.Stat_t).Rdev == 0, nil
+	}
+	if !info.Mode().IsRegular() || info.Size() != 0 {
+		return false, nil
+	}
+	_, found, err := overlayXattr(path, "whiteout")
+	return found, err
+}
+
+// isOverlayOpaque reports whether an upperdir directory hides the image
+// directory below it. The value "x" instead marks a directory that only
+// holds xattr whiteouts.
+func isOverlayOpaque(path string) (bool, error) {
+	value, _, err := overlayXattr(path, "opaque")
+	return value == "y", err
+}
+
+// overlayXattr reads an OverlayFS xattr such as "opaque". The userxattr mount
+// option moves these from the trusted to the user namespace.
+func overlayXattr(path, name string) (string, bool, error) {
+	var buf [8]byte
+	for _, namespace := range []string{"trusted.overlay.", "user.overlay."} {
+		n, err := unix.Lgetxattr(path, namespace+name, buf[:])
+		switch {
+		case err == nil:
+			return string(buf[:n]), true, nil
+		case errors.Is(err, unix.ERANGE):
+			return "", true, nil // longer than any value checked here
+		case !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP):
+			return "", false, fmt.Errorf("read %s%s of %q: %w", namespace, name, path, err)
+		}
+	}
+	return "", false, nil
 }

@@ -1292,13 +1292,10 @@ func dumpCheckpoint(
 // captureOverlay records the upperdir's rootfs diff and deleted files for a
 // dump in checkpointDir.
 //
-// Overlay rootfs diff capture is best-effort. Failures are logged but not
-// propagated — a checkpoint without overlay diffs is still valid for restore
-// (the base container image provides the filesystem). Two failures are fatal
-// instead, because restore would then fail: a dump whose referenced files
-// cannot be read, since restore decodes the same images, and a rootfs diff
-// that may lack a referenced upperdir file, which restore reopens. A full
-// volume is fatal too: it would publish a checkpoint without its file changes.
+// A full destination, an unreadable dump or an incomplete deletion list
+// fails the capture. The archive is best-effort only when the base image
+// supplies every referenced file and there are no opaque directories
+// to recreate.
 func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDir string, log logr.Logger) error {
 	referenced, err := criu.ReadReferencedPaths(checkpointDir)
 	if err != nil {
@@ -1312,7 +1309,7 @@ func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDi
 	if err != nil && IsOutOfSpace(err) {
 		return &DumpSpaceError{Dir: checkpointDir, Err: fmt.Errorf("capture rootfs diff: %w", err)}
 	}
-	if errors.Is(err, snapshotruntime.ErrKeptFilesMissing) {
+	if errors.Is(err, snapshotruntime.ErrIncompleteOverlay) {
 		return fmt.Errorf("capture rootfs diff: %w", err)
 	}
 	if err != nil {
@@ -1320,12 +1317,6 @@ func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDi
 	} else if len(diff.Kept) > 0 {
 		log.Info("Kept referenced files matched by rootfs exclusions",
 			"count", len(diff.Kept), "bytes", diff.KeptBytes, "paths", diff.Kept[:min(len(diff.Kept), 20)])
-	}
-	if _, err := snapshotruntime.CaptureDeletedFiles(upperDir, checkpointDir); err != nil {
-		if IsOutOfSpace(err) {
-			return &DumpSpaceError{Dir: checkpointDir, Err: fmt.Errorf("capture deleted files: %w", err)}
-		}
-		log.Error(err, "Failed to capture deleted files")
 	}
 	return nil
 }

@@ -215,11 +215,8 @@ func executeRestore(
 		return nil, 0, nil, failStep(StepApplyRootfsDiff, fmt.Errorf("report restore progress: %w", err))
 	}
 	overlayStart := time.Now()
-	if err := snapshotruntime.ApplyRootfsDiff(opts.CheckpointPath, "/", opts.BundleDir, log); err != nil {
+	if err := snapshotruntime.ApplyOverlay(opts.CheckpointPath, "/", opts.BundleDir, log); err != nil {
 		return nil, 0, nil, failStep(StepApplyRootfsDiff, fmt.Errorf("rootfs diff failed: %w", err))
-	}
-	if err := snapshotruntime.ApplyDeletedFiles(opts.CheckpointPath, "/", log); err != nil {
-		log.Error(err, "Failed to apply deleted files")
 	}
 	timings.overlayCaptureDuration = time.Since(overlayStart)
 	cudaRestoreJobFile := ""
