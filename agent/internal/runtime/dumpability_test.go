@@ -175,6 +175,42 @@ func TestReleased(t *testing.T) {
 	}
 }
 
+// A process or thread that no longer exists cannot be held by CRIU.
+func TestReleasedTreatsExitedTasksAsReleased(t *testing.T) {
+	const source, exitedChild, exitedThread = 42, 43, 44
+	procRoot := t.TempDir()
+	writeProcStatus(t, procRoot, source, 0, 2, "S")
+	// The thread was listed under the source but exited before its status was read.
+	threadDir := filepath.Join(procRoot, strconv.Itoa(source), "task", strconv.Itoa(exitedThread))
+	if err := os.MkdirAll(threadDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The child was listed in the tree but has no /proc entry any more.
+	if released, reason := Released(procRoot, []int{source, exitedChild}); !released {
+		t.Errorf("Released() = false (%s), want true", reason)
+	}
+	if dumpable, _ := Dumpable(procRoot, TreeSnapshot{source: 2, exitedChild: 1}); dumpable {
+		t.Error("Dumpable() = true, want false when a recorded process is gone")
+	}
+}
+
+// An exited task never hides one CRIU still holds.
+func TestReleasedStillReportsASeizedTaskBesideAnExitedOne(t *testing.T) {
+	const seized, exitedChild, tracer = 42, 43, 99
+	procRoot := t.TempDir()
+	writeProcStatus(t, procRoot, seized, tracer, 1, "S")
+
+	released, reason := Released(procRoot, []int{exitedChild, seized})
+
+	if released {
+		t.Error("a tree with a traced task was reported released")
+	}
+	if !strings.Contains(reason, "traced") {
+		t.Errorf("reason = %q, want it to say the task is still traced", reason)
+	}
+}
+
 // Thread count is Dumpable's concern alone: a tree that forked after CRIU let
 // go is still released, just no longer the tree that was suspended.
 func TestReleasedIgnoresThreadCount(t *testing.T) {
