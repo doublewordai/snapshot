@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -20,6 +21,7 @@ import (
 	"github.com/checkpoint-restore/go-criu/v8/crit/images/mnt"
 	"github.com/checkpoint-restore/go-criu/v8/crit/images/pstree"
 	"github.com/checkpoint-restore/go-criu/v8/crit/images/regfile"
+	criurpc "github.com/checkpoint-restore/go-criu/v8/rpc"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,6 +35,114 @@ const (
 	overlayTestRootMount  = 100
 	overlayTestCacheMount = 200
 )
+
+// Use the real go-criu client. The worker changes the upperdir as soon as
+// the agent acknowledges post-dump, just as a released writer could.
+func TestCaptureCheckpointReadsOverlayAtPostDump(t *testing.T) {
+	if len(os.Args) >= 2 && os.Args[len(os.Args)-2] == "swrk" {
+		serveOverlayDump(t)
+		return
+	}
+	binary, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("OVERLAY_TEST_BINARY", binary)
+	worker := filepath.Join(t.TempDir(), "criu")
+	require.NoError(t, os.WriteFile(worker, []byte(`#!/bin/sh
+[ "$1" = swrk ] || exit 1
+exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostDump$' -- "$@"
+`), 0o700))
+
+	for _, tc := range []struct {
+		name         string
+		leaveRunning bool
+		wantStep     Step
+		wantErrs     []string
+	}{
+		{"serving", true, "", nil},
+		{"missing notification", true, StepDumpCRIU, []string{"without the post-dump notification"}},
+		{"unreadable image", true, StepCaptureOverlay, []string{"files.img"}},
+		{"dump fails after unreadable image", true, StepDumpCRIU, []string{"CRIU dump failed", "files.img"}},
+		{"terminating", false, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("OVERLAY_TEST_CASE", tc.name)
+			writeOverlayTestFile(t, "upper", "original", "as dumped")
+			writeOverlayTestFile(t, "upper", ".wh.removed", "")
+			require.NoError(t, os.Mkdir("images", 0o700))
+			opts := &criurpc.CriuOpts{LeaveRunning: proto.Bool(tc.leaveRunning)}
+			data := &types.CheckpointManifest{Artifact: types.ArtifactManifest{ContentUID: "uid", ContainerName: "main"}}
+			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker}, data,
+				&types.CheckpointContainerSnapshot{UpperDir: "upper"}, "images", "", logr.Discard(), nil, 0, nil, nil)
+			if tc.wantStep != "" {
+				require.Error(t, err)
+				require.Equal(t, tc.wantStep, StepOf(err))
+				for _, want := range tc.wantErrs {
+					require.ErrorContains(t, err, want)
+				}
+				if tc.name != "missing notification" {
+					require.FileExists(t, "upper/resumed")
+				}
+				require.NoFileExists(t, "images/rootfs-diff.tar")
+				return
+			}
+			require.NoError(t, err)
+			assert.Positive(t, timings.OverlayCaptureDuration)
+			assert.Positive(t, timings.CRIUDumpDuration)
+			members := overlayTestArchiveMembers(t, "images/rootfs-diff.tar")
+			assert.Contains(t, members, "./original")
+			assert.NotContains(t, members, "./resumed")
+			deleted, err := os.ReadFile("images/deleted-files.json")
+			require.NoError(t, err)
+			assert.JSONEq(t, `["removed"]`, string(deleted))
+		})
+	}
+}
+
+func serveOverlayDump(t *testing.T) {
+	t.Helper()
+	fd, err := strconv.Atoi(os.Args[len(os.Args)-1])
+	require.NoError(t, err)
+	socket := os.NewFile(uintptr(fd), "swrk")
+	defer socket.Close()
+	read := func() *criurpc.CriuReq {
+		buf := make([]byte, 4096)
+		n, err := socket.Read(buf)
+		require.NoError(t, err)
+		req := new(criurpc.CriuReq)
+		require.NoError(t, req.UnmarshalVT(buf[:n]))
+		return req
+	}
+	send := func(resp *criurpc.CriuResp) {
+		buf, err := resp.MarshalVT()
+		require.NoError(t, err)
+		_, err = socket.Write(buf)
+		require.NoError(t, err)
+	}
+	req := read()
+	require.Equal(t, criurpc.CriuReqType_DUMP, req.GetType())
+	if !req.Opts.GetLeaveRunning() {
+		require.False(t, req.Opts.GetNotifyScripts())
+	}
+	writeOverlayTestDump(t, "images", newOverlayTestRegFile(1, "/original", overlayTestRootMount))
+	scenario := os.Getenv("OVERLAY_TEST_CASE")
+	if scenario == "unreadable image" || scenario == "dump fails after unreadable image" {
+		require.NoError(t, os.Remove("images/files.img"))
+	}
+	if req.Opts.GetNotifyScripts() && scenario != "missing notification" {
+		send(&criurpc.CriuResp{Type: criurpc.CriuReqType_NOTIFY.Enum(), Success: proto.Bool(true),
+			Notify: &criurpc.CriuNotify{Script: proto.String("post-dump")}})
+		require.True(t, read().GetNotifySuccess())
+	}
+	if req.Opts.GetLeaveRunning() {
+		require.NoError(t, os.Rename("upper/original", "upper/resumed"))
+		require.NoError(t, os.Rename("upper/.wh.removed", "upper/.wh.later"))
+	}
+	// CRIU reports a failure such as a DUMP_FINISH plugin error only after
+	// post-dump.
+	send(&criurpc.CriuResp{Type: criurpc.CriuReqType_DUMP.Enum(),
+		Success: proto.Bool(scenario != "dump fails after unreadable image")})
+}
 
 // A dump that restore cannot decode fails the capture, so captureCheckpoint
 // returns before the PageBroker commit and checkpoint aborts the transaction.
