@@ -73,11 +73,16 @@ func probeStatus(procRoot string, pid int, statusPath string) (TaskProbe, error)
 	return probe, nil
 }
 
-// SnapshotTree records the tree so a later probe can compare against it.
+// SnapshotTree records the tree so a later probe can compare against it. A
+// process that exited since pids was listed is left out: the dump will not
+// find it either.
 func SnapshotTree(procRoot string, pids []int) (TreeSnapshot, error) {
 	snapshot := make(TreeSnapshot, len(pids))
 	for _, pid := range pids {
 		probe, err := ProbeTask(procRoot, pid)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
