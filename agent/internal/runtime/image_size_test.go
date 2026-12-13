@@ -58,8 +58,30 @@ func TestMinimumImageSizeToleratesAProcessWithoutAnonymousMemory(t *testing.T) {
 }
 
 func TestMinimumImageSizeReportsAnUnreadableProcess(t *testing.T) {
-	if _, err := MinimumImageSize(t.TempDir(), []int{42}); err == nil {
+	procRoot := t.TempDir()
+	// A status that cannot be read as a file, unlike one that no longer exists.
+	if err := os.MkdirAll(filepath.Join(procRoot, "42", "status"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := MinimumImageSize(procRoot, []int{42}); err == nil {
 		t.Error("a process that cannot be read should not size silently")
+	}
+}
+
+// A child that exits between listing the tree and reading it has nothing left
+// to dump, and must not refuse the capture.
+func TestMinimumImageSizeIgnoresAnExitedProcess(t *testing.T) {
+	const source, exitedChild = 42, 43
+	procRoot := t.TempDir()
+	writeProcStatusWithMemory(t, procRoot, source, "Name:\tpython\nRssAnon:\t2048 kB\n")
+
+	got, err := MinimumImageSize(procRoot, []int{source, exitedChild})
+	if err != nil {
+		t.Fatalf("MinimumImageSize() = %v", err)
+	}
+	if want := int64(2048 * 1024); got != want {
+		t.Errorf("MinimumImageSize() = %d, want %d", got, want)
 	}
 }
 
