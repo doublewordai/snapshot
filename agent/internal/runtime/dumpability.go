@@ -74,8 +74,7 @@ func probeStatus(procRoot string, pid int, statusPath string) (TaskProbe, error)
 }
 
 // SnapshotTree records the tree so a later probe can compare against it. A
-// process that exited since pids was listed is left out: the dump will not
-// find it either.
+// process that exited after pids was listed is left out.
 func SnapshotTree(procRoot string, pids []int) (TreeSnapshot, error) {
 	snapshot := make(TreeSnapshot, len(pids))
 	for _, pid := range pids {
@@ -102,10 +101,8 @@ func SnapshotTree(procRoot string, pids []int) (TreeSnapshot, error) {
 // itself, and a thread sitting in a driver call is ordinary right after a GPU
 // restore. Only a dump cares, because CRIU cannot seize such a task.
 //
-// A process or thread that exited after pids was listed is released too: no
-// tracer holds a task that no longer exists. The source keeps running while its
-// GPUs are revived, so a short-lived child can exit in that window; Dumpable
-// still rejects such a tree, because it is no longer the one that was recorded.
+// A process or thread that exited after pids was listed is released: no tracer
+// holds a task that no longer exists.
 func Released(procRoot string, pids []int) (bool, string) {
 	for _, pid := range pids {
 		tids, err := taskIDs(procRoot, pid)
