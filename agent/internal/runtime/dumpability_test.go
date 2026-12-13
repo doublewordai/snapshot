@@ -122,8 +122,31 @@ func TestSnapshotTreeRecordsEveryProcess(t *testing.T) {
 		t.Errorf("SnapshotTree() = %v", snapshot)
 	}
 
+	// A status that cannot be read as a file, unlike one that no longer exists.
+	if err := os.MkdirAll(filepath.Join(procRoot, "44", "status"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := SnapshotTree(procRoot, []int{42, 44}); err == nil {
 		t.Error("a process that cannot be read should not snapshot silently")
+	}
+}
+
+// A child that exits between listing the tree and recording it is left out, so
+// the dump can still be repeated: the tree it records is the one the dump sees.
+func TestSnapshotTreeLeavesOutAnExitedProcess(t *testing.T) {
+	const source, exitedChild = 42, 43
+	procRoot := t.TempDir()
+	writeProcStatus(t, procRoot, source, 0, 4, "S")
+
+	snapshot, err := SnapshotTree(procRoot, []int{source, exitedChild})
+	if err != nil {
+		t.Fatalf("SnapshotTree() = %v", err)
+	}
+	if len(snapshot) != 1 || snapshot[source] != 4 {
+		t.Errorf("SnapshotTree() = %v, want only the source", snapshot)
+	}
+	if dumpable, reason := Dumpable(procRoot, snapshot); !dumpable {
+		t.Errorf("Dumpable() = false (%s), want true for the recorded tree", reason)
 	}
 }
 
@@ -172,6 +195,42 @@ func TestReleased(t *testing.T) {
 				t.Error("a task that was not released must say why")
 			}
 		})
+	}
+}
+
+// A process or thread that no longer exists cannot be held by CRIU.
+func TestReleasedTreatsExitedTasksAsReleased(t *testing.T) {
+	const source, exitedChild, exitedThread = 42, 43, 44
+	procRoot := t.TempDir()
+	writeProcStatus(t, procRoot, source, 0, 2, "S")
+	// The thread was listed under the source but exited before its status was read.
+	threadDir := filepath.Join(procRoot, strconv.Itoa(source), "task", strconv.Itoa(exitedThread))
+	if err := os.MkdirAll(threadDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The child was listed in the tree but has no /proc entry any more.
+	if released, reason := Released(procRoot, []int{source, exitedChild}); !released {
+		t.Errorf("Released() = false (%s), want true", reason)
+	}
+	if dumpable, _ := Dumpable(procRoot, TreeSnapshot{source: 2, exitedChild: 1}); dumpable {
+		t.Error("Dumpable() = true, want false when a recorded process is gone")
+	}
+}
+
+// An exited task never hides one CRIU still holds.
+func TestReleasedStillReportsASeizedTaskBesideAnExitedOne(t *testing.T) {
+	const seized, exitedChild, tracer = 42, 43, 99
+	procRoot := t.TempDir()
+	writeProcStatus(t, procRoot, seized, tracer, 1, "S")
+
+	released, reason := Released(procRoot, []int{exitedChild, seized})
+
+	if released {
+		t.Error("a tree with a traced task was reported released")
+	}
+	if !strings.Contains(reason, "traced") {
+		t.Errorf("reason = %q, want it to say the task is still traced", reason)
 	}
 }
 

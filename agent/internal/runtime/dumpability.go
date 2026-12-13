@@ -4,7 +4,9 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,11 +73,16 @@ func probeStatus(procRoot string, pid int, statusPath string) (TaskProbe, error)
 	return probe, nil
 }
 
-// SnapshotTree records the tree so a later probe can compare against it.
+// SnapshotTree records the tree so a later probe can compare against it. A
+// process that exited since pids was listed is left out: the dump will not
+// find it either.
 func SnapshotTree(procRoot string, pids []int) (TreeSnapshot, error) {
 	snapshot := make(TreeSnapshot, len(pids))
 	for _, pid := range pids {
 		probe, err := ProbeTask(procRoot, pid)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -94,14 +101,25 @@ func SnapshotTree(procRoot string, pids []int) (TreeSnapshot, error) {
 // Uninterruptible sleep is deliberately not disqualifying here: it ends by
 // itself, and a thread sitting in a driver call is ordinary right after a GPU
 // restore. Only a dump cares, because CRIU cannot seize such a task.
+//
+// A process or thread that exited after pids was listed is released too: no
+// tracer holds a task that no longer exists. The source keeps running while its
+// GPUs are revived, so a short-lived child can exit in that window; Dumpable
+// still rejects such a tree, because it is no longer the one that was recorded.
 func Released(procRoot string, pids []int) (bool, string) {
 	for _, pid := range pids {
 		tids, err := taskIDs(procRoot, pid)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return false, fmt.Sprintf("process %d is gone or unreadable: %v", pid, err)
 		}
 		for _, tid := range tids {
 			probe, err := probeTaskOf(procRoot, pid, tid)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return false, fmt.Sprintf("task %d of process %d is gone or unreadable: %v", tid, pid, err)
 			}
