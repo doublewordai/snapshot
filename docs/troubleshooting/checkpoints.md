@@ -288,14 +288,17 @@ The agent log carries the CRIU error. Check the source pod against the
 
 After the dump, the agent records the container's upper directory as a rootfs
 diff, keeping every file the dump references even when an exclusion pattern
-matches it. Other diff problems are logged and the checkpoint goes on without
-them; the dump has already stopped the source, so a failure here means
-re-taking the checkpoint from a fresh replica.
+matches it. It also records the files and directory contents that the workload
+deleted. If the workload removed and recreated a directory from the image,
+the checkpoint needs the archive to restore the new directory and its
+permissions. A failure to create that archive stops the checkpoint.
 
 **Likely causes:**
 
 - The dump's image files cannot be read back from the staging directory
 - A file the dump references is missing from the upper directory, for example one deleted or replaced between the dump and the diff
+- The list of deleted files cannot be written to the staging directory
+- The workload deleted a path whose name is not valid UTF-8
 
 ```bash
 kubectl logs $agent -n <snapshot-ns> -c agent | grep -i 'rootfs diff'

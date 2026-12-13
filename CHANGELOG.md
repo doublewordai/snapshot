@@ -244,6 +244,11 @@ commit-level history for each release is on its
 
 ### Fixed
 
+- A restore replaces changed image files and applies deletions in the
+  writable layer. Previously, CRIU could reject a file with `File ... has
+  bad size` or open stale data. Mounted volumes stay unchanged. If a
+  workload removed and recreated an image directory, take a new checkpoint
+  after the upgrade. [Older archives can lack the deletion information](docs/troubleshooting/restores.md#applying-rootfs-diff).
 - A restored multi-GPU process can open NCCL connections that were not open at
   the checkpoint. The agent gave every bound abstract UNIX socket a new name,
   and NCCL's peers sent to the old name of its proxy socket, so the connection

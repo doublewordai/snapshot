@@ -312,14 +312,21 @@ Compare the restore pod's volumes with the source pod's.
 
 ### applying rootfs diff
 
-nsrestore extracts the rootfs diff saved at checkpoint over the
-placeholder's root filesystem, so files the workload wrote or changed are back
-before CRIU recreates the process. The cause carries tar's first message.
+Before CRIU starts, nsrestore extracts the archive into a temporary directory
+on the writable layer. It applies deletions and moves the extracted files
+into place. Paths at or below a mount point stay unchanged.
+
+Older agents saved some deletion markers in the archive and omitted others.
+The restore uses the markers that are available. If a workload removed and
+recreated a directory from the image, an older archive can lack the marker
+that hides the original contents. Take a new checkpoint with the updated
+agent to prevent old files from reappearing.
 
 **Likely causes:**
 
-- The placeholder image differs from the source image, so a path in the diff cannot be created
+- The placeholder image differs from the source image, so a path in the diff cannot be created or deleted
 - A read-only root filesystem on the restore pod
+- A file in the checkpoint would replace a directory that contains a mount point
 - A diff entry the placeholder lacks permission to write
 
 Check that the restore pod uses the same image as the checkpointed pod and
