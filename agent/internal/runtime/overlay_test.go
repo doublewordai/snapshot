@@ -4,16 +4,20 @@
 package runtime
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/go-logr/logr/testr"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
@@ -103,7 +107,10 @@ func TestRestoreTarCmd(t *testing.T) {
 }
 
 func TestCaptureTarArgs(t *testing.T) {
-	args := captureTarArgs("/upper", "/out.tar", types.OverlaySettings{Exclusions: []string{"/var/log"}}, []string{"/data"})
+	args, _ := captureTarArgs("/upper", "/out.tar", RootfsDiffOptions{
+		Exclusions:     types.OverlaySettings{Exclusions: []string{"/var/log"}},
+		BindMountDests: []string{"/data"},
+	}, nil)
 
 	// Load-bearing, not cosmetic — see captureTarArgs.
 	if !slices.Contains(args, "--xattrs-exclude=trusted.*") {
@@ -188,50 +195,43 @@ func TestBuildExclusions(t *testing.T) {
 	}
 }
 
-func TestFindWhiteoutFiles(t *testing.T) {
+func TestFindOverlayDeletions(t *testing.T) {
 	tests := []struct {
-		name  string
-		setup func(t *testing.T, dir string) // create files in temp dir
-		want  []string
+		name       string
+		setup      func(t *testing.T, dir string)
+		wantDelete []string
+		wantOpaque []string
 	}{
 		{
-			name: "top-level whiteout",
-			setup: func(t *testing.T, dir string) {
-				t.Helper()
-				if err := os.WriteFile(filepath.Join(dir, ".wh.somefile"), nil, 0644); err != nil {
-					t.Fatalf("write whiteout: %v", err)
-				}
-			},
-			want: []string{"somefile"},
+			name:       "top-level whiteout",
+			setup:      func(t *testing.T, dir string) { writeWhiteout(t, dir, "somefile") },
+			wantDelete: []string{"somefile"},
 		},
 		{
-			name: "nested whiteout returns relative path",
-			setup: func(t *testing.T, dir string) {
-				t.Helper()
-				sub := filepath.Join(dir, "subdir")
-				if err := os.MkdirAll(sub, 0755); err != nil {
-					t.Fatalf("mkdir subdir: %v", err)
-				}
-				if err := os.WriteFile(filepath.Join(sub, ".wh.nested"), nil, 0644); err != nil {
-					t.Fatalf("write nested whiteout: %v", err)
-				}
-			},
-			want: []string{"subdir/nested"},
+			name:       "nested whiteout returns relative path",
+			setup:      func(t *testing.T, dir string) { writeWhiteout(t, dir, "subdir/nested") },
+			wantDelete: []string{"subdir/nested"},
 		},
 		{
-			name: "no whiteouts returns empty",
+			name: "opaque directory",
 			setup: func(t *testing.T, dir string) {
-				t.Helper()
-				if err := os.WriteFile(filepath.Join(dir, "regular"), nil, 0644); err != nil {
-					t.Fatalf("write regular file: %v", err)
-				}
+				writeUpperFile(t, dir, "cache/new", "")
+				setUserXattr(t, filepath.Join(dir, "cache"), "user.overlay.opaque", "y")
+				// "x" marks a directory holding xattr whiteouts, not an opaque one.
+				writeUpperFile(t, dir, "merged/new", "")
+				setUserXattr(t, filepath.Join(dir, "merged"), "user.overlay.opaque", "x")
 			},
-			want: nil,
+			wantOpaque: []string{"cache"},
+		},
+		{
+			name: ".wh. files are workload data",
+			setup: func(t *testing.T, dir string) {
+				writeUpperFile(t, dir, ".wh.somefile", "")
+			},
 		},
 		{
 			name:  "empty dir returns empty",
 			setup: func(*testing.T, string) {},
-			want:  nil,
 		},
 	}
 
@@ -239,18 +239,10 @@ func TestFindWhiteoutFiles(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			tc.setup(t, dir)
-			got, err := findWhiteoutFiles(dir)
-			if err != nil {
-				t.Fatalf("findWhiteoutFiles: %v", err)
-			}
-			if len(got) != len(tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-			for i := range tc.want {
-				if got[i] != tc.want[i] {
-					t.Errorf("got[%d] = %q, want %q", i, got[i], tc.want[i])
-				}
-			}
+			got, err := findOverlayDeletions(dir)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantDelete, got.whiteouts)
+			require.Equal(t, tc.wantOpaque, got.opaque)
 		})
 	}
 }
@@ -287,7 +279,7 @@ func TestCaptureRootfsDiff(t *testing.T) {
 		}
 
 		targetRoot := t.TempDir()
-		if err := ApplyRootfsDiff(checkpointDir, targetRoot, testBundle(t), testr.New(t)); err != nil {
+		if err := ApplyRootfsDiff(checkpointDir, targetRoot, nil, testBundle(t), testr.New(t)); err != nil {
 			t.Fatalf("ApplyRootfsDiff: %v", err)
 		}
 		data, err := os.ReadFile(filepath.Join(targetRoot, "generated.txt"))
@@ -367,7 +359,7 @@ func TestCaptureRootfsDiff(t *testing.T) {
 		}
 
 		targetRoot := t.TempDir()
-		if err := ApplyRootfsDiff(checkpointDir, targetRoot, testBundle(t), testr.New(t)); err != nil {
+		if err := ApplyRootfsDiff(checkpointDir, targetRoot, nil, testBundle(t), testr.New(t)); err != nil {
 			t.Fatalf("ApplyRootfsDiff: %v", err)
 		}
 		for rel, want := range map[string]string{
@@ -415,7 +407,7 @@ func TestCaptureRootfsDiff(t *testing.T) {
 			t.Errorf("Kept = %q, want %q", diff.Kept, want)
 		}
 		targetRoot := t.TempDir()
-		if err := ApplyRootfsDiff(checkpointDir, targetRoot, testBundle(t), testr.New(t)); err != nil {
+		if err := ApplyRootfsDiff(checkpointDir, targetRoot, nil, testBundle(t), testr.New(t)); err != nil {
 			t.Fatalf("ApplyRootfsDiff: %v", err)
 		}
 		for rel, want := range map[string]string{"needed.txt": "kept", "other\nneeded.txt": "archived"} {
@@ -435,8 +427,8 @@ func TestCaptureRootfsDiff(t *testing.T) {
 		tooLong := "/root/" + strings.Repeat("x", 300)
 
 		_, err := CaptureRootfsDiff(upperDir, checkpointDir, RootfsDiffOptions{Keep: []string{"/root/kept.txt", tooLong}})
-		if !errors.Is(err, unix.ENAMETOOLONG) || !errors.Is(err, ErrKeptFilesMissing) {
-			t.Fatalf("CaptureRootfsDiff() error = %v, want ENAMETOOLONG and ErrKeptFilesMissing", err)
+		if !errors.Is(err, unix.ENAMETOOLONG) || !errors.Is(err, ErrIncompleteOverlay) {
+			t.Fatalf("CaptureRootfsDiff() error = %v, want ENAMETOOLONG and ErrIncompleteOverlay", err)
 		}
 		assertNoRootfsDiff(t, checkpointDir)
 	})
@@ -455,8 +447,8 @@ func TestCaptureRootfsDiff(t *testing.T) {
 		blockPublish(t, checkpointDir)
 
 		_, err := CaptureRootfsDiff(upperDir, checkpointDir, RootfsDiffOptions{Keep: []string{"/root/kept.txt"}})
-		if !errors.Is(err, ErrKeptFilesMissing) || !strings.Contains(err.Error(), "failed to publish rootfs diff") {
-			t.Fatalf("CaptureRootfsDiff() error = %v, want a publish failure marked ErrKeptFilesMissing", err)
+		if !errors.Is(err, ErrIncompleteOverlay) || !strings.Contains(err.Error(), "failed to publish rootfs diff") {
+			t.Fatalf("CaptureRootfsDiff() error = %v, want a publish failure marked ErrIncompleteOverlay", err)
 		}
 	})
 
@@ -468,7 +460,7 @@ func TestCaptureRootfsDiff(t *testing.T) {
 
 		// The image provides the file; the upperdir has no copy to lose.
 		_, err := CaptureRootfsDiff(upperDir, checkpointDir, RootfsDiffOptions{Keep: []string{"/usr/lib/x86_64-linux-gnu/libc.so.6"}})
-		if err == nil || errors.Is(err, ErrKeptFilesMissing) {
+		if err == nil || errors.Is(err, ErrIncompleteOverlay) {
 			t.Fatalf("CaptureRootfsDiff() error = %v, want an unmarked publish failure", err)
 		}
 	})
@@ -519,11 +511,16 @@ func assertNoRootfsDiff(t *testing.T, checkpointDir string) {
 func TestApplyRootfsDiff(t *testing.T) {
 	t.Run("corrupt archive names tar's error", func(t *testing.T) {
 		checkpointDir := t.TempDir()
+		writeUpperFile(t, checkpointDir, opaqueDirsFilename, "[]")
 		if err := os.WriteFile(filepath.Join(checkpointDir, rootfsDiffFilename), []byte("this is not a tar archive"), 0644); err != nil {
 			t.Fatalf("write corrupt rootfs diff: %v", err)
 		}
 		bundle := testBundle(t)
-		err := ApplyRootfsDiff(checkpointDir, t.TempDir(), bundle, testr.New(t))
+		target := t.TempDir()
+		err := ApplyRootfsDiff(checkpointDir, target, nil, bundle, testr.New(t))
+		entries, readErr := os.ReadDir(target)
+		require.NoError(t, readErr)
+		require.Empty(t, entries)
 		if err == nil || !strings.Contains(err.Error(), "tar extract failed: exit status") {
 			t.Fatalf("ApplyRootfsDiff(corrupt) = %v, want the exit status", err)
 		}
@@ -533,7 +530,7 @@ func TestApplyRootfsDiff(t *testing.T) {
 	})
 
 	t.Run("missing archive is no-op", func(t *testing.T) {
-		if err := ApplyRootfsDiff(t.TempDir(), t.TempDir(), testBundle(t), testr.New(t)); err != nil {
+		if err := ApplyRootfsDiff(t.TempDir(), t.TempDir(), nil, testBundle(t), testr.New(t)); err != nil {
 			t.Fatalf("ApplyRootfsDiff: %v", err)
 		}
 	})
@@ -543,7 +540,7 @@ func TestApplyRootfsDiff(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(checkpointDir, rootfsDiffFilename), nil, 0644); err != nil {
 			t.Fatalf("write empty rootfs diff: %v", err)
 		}
-		if err := ApplyRootfsDiff(checkpointDir, t.TempDir(), testBundle(t), testr.New(t)); err != nil {
+		if err := ApplyRootfsDiff(checkpointDir, t.TempDir(), nil, testBundle(t), testr.New(t)); err != nil {
 			t.Fatalf("ApplyRootfsDiff: %v", err)
 		}
 	})
@@ -553,7 +550,7 @@ func TestApplyRootfsDiff(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(checkpointDir, rootfsDiffFilename), []byte("not a tar archive"), 0644); err != nil {
 			t.Fatalf("write invalid rootfs diff: %v", err)
 		}
-		if err := ApplyRootfsDiff(checkpointDir, t.TempDir(), testBundle(t), testr.New(t)); err == nil {
+		if err := ApplyRootfsDiff(checkpointDir, t.TempDir(), nil, testBundle(t), testr.New(t)); err == nil {
 			t.Fatal("ApplyRootfsDiff should fail for invalid non-empty archive")
 		}
 	})
@@ -566,28 +563,22 @@ func TestApplyRootfsDiff(t *testing.T) {
 			t.Fatalf("create temp file: %v", err)
 		}
 		f.Close()
-		if err := ApplyRootfsDiff(f.Name(), t.TempDir(), testBundle(t), testr.New(t)); err == nil {
+		if err := ApplyRootfsDiff(f.Name(), t.TempDir(), nil, testBundle(t), testr.New(t)); err == nil {
 			t.Fatal("ApplyRootfsDiff should propagate non-ENOENT stat error")
 		}
 	})
 }
 
 func TestCaptureDeletedFiles(t *testing.T) {
-	t.Run("dir with whiteouts writes JSON and returns true", func(t *testing.T) {
+	t.Run("dir with whiteouts writes JSON", func(t *testing.T) {
 		upperDir := t.TempDir()
 		checkpointDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(upperDir, ".wh.removed"), nil, 0644); err != nil {
-			t.Fatalf("write whiteout: %v", err)
-		}
+		writeWhiteout(t, upperDir, "removed")
 
-		found, err := CaptureDeletedFiles(upperDir, checkpointDir)
+		_, err := CaptureRootfsDiff(upperDir, checkpointDir, RootfsDiffOptions{})
 		if err != nil {
-			t.Fatalf("CaptureDeletedFiles: %v", err)
+			t.Fatalf("CaptureRootfsDiff: %v", err)
 		}
-		if !found {
-			t.Fatal("expected found=true")
-		}
-
 		data, err := os.ReadFile(filepath.Join(checkpointDir, deletedFilesFilename))
 		if err != nil {
 			t.Fatalf("read deleted-files.json: %v", err)
@@ -601,39 +592,408 @@ func TestCaptureDeletedFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("dir with no whiteouts returns false and no file", func(t *testing.T) {
+	t.Run("repeated capture drops stale lists", func(t *testing.T) {
+		upper, images := t.TempDir(), t.TempDir()
+		writeUpperFile(t, images, deletedFilesFilename, `["restored"]`)
+		writeUpperFile(t, images, opaqueDirsFilename, `["restored"]`)
+		writeUpperFile(t, upper, "restored", "present")
+		_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+		require.NoError(t, err)
+		require.NoFileExists(t, filepath.Join(images, deletedFilesFilename))
+		data, err := os.ReadFile(filepath.Join(images, opaqueDirsFilename))
+		require.NoError(t, err)
+		require.JSONEq(t, "[]", string(data))
+	})
+
+	t.Run("opaque directory is archived and recorded", func(t *testing.T) {
+		upper, images := t.TempDir(), t.TempDir()
+		writeUpperFile(t, upper, "cache/new", "new")
+		setUserXattr(t, filepath.Join(upper, "cache"), "user.overlay.opaque", "y")
+		diff, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+		require.NoError(t, err)
+		members, err := archiveMembers(diff.Path)
+		require.NoError(t, err)
+		require.Contains(t, members, "cache/new")
+		data, err := os.ReadFile(filepath.Join(images, opaqueDirsFilename))
+		require.NoError(t, err)
+		require.JSONEq(t, `["cache"]`, string(data))
+		require.NoFileExists(t, filepath.Join(images, deletedFilesFilename))
+	})
+
+	t.Run("workload .wh. file is archived, not a deletion", func(t *testing.T) {
+		upper, images := t.TempDir(), t.TempDir()
+		writeUpperFile(t, upper, ".wh.lock", "")
+		diff, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+		require.NoError(t, err)
+		members, err := archiveMembers(diff.Path)
+		require.NoError(t, err)
+		require.Contains(t, members, ".wh.lock")
+		require.NoFileExists(t, filepath.Join(images, deletedFilesFilename))
+	})
+
+	t.Run("deletions alone keep the archive best-effort", func(t *testing.T) {
+		upper, images := t.TempDir(), t.TempDir()
+		writeWhiteout(t, upper, "removed")
+		writeUpperFile(t, images, rootfsDiffFilename+"/occupied", "")
+		_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrIncompleteOverlay)
+		require.FileExists(t, filepath.Join(images, deletedFilesFilename))
+	})
+
+	t.Run("dir with no whiteouts writes no file", func(t *testing.T) {
 		upperDir := t.TempDir()
 		checkpointDir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(upperDir, "normalfile"), nil, 0644); err != nil {
 			t.Fatalf("write regular file: %v", err)
 		}
 
-		found, err := CaptureDeletedFiles(upperDir, checkpointDir)
+		_, err := CaptureRootfsDiff(upperDir, checkpointDir, RootfsDiffOptions{})
 		if err != nil {
-			t.Fatalf("CaptureDeletedFiles: %v", err)
-		}
-		if found {
-			t.Fatal("expected found=false")
+			t.Fatalf("CaptureRootfsDiff: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(checkpointDir, deletedFilesFilename)); !os.IsNotExist(err) {
 			t.Error("deleted-files.json should not exist")
 		}
 	})
+}
 
-	t.Run("empty upperDir returns false", func(t *testing.T) {
-		found, err := CaptureDeletedFiles("", t.TempDir())
-		if err != nil {
-			t.Fatalf("CaptureDeletedFiles: %v", err)
+// The old agent archived the raw upperdir and mistook ordinary .wh. files
+// for deletions. The tar headers still carry native whiteouts and user xattrs.
+func TestLegacyOverlay(t *testing.T) {
+	if !inMountNamespace(t) {
+		return
+	}
+	upper, target, images := t.TempDir(), t.TempDir(), t.TempDir()
+	writeWhiteout(t, upper, "removed")
+	writeUpperFile(t, upper, "deleted", "")
+	setUserXattr(t, filepath.Join(upper, "deleted"), "user.overlay.whiteout", "")
+	writeUpperFile(t, upper, ".wh.lock", "")
+	writeUpperFile(t, upper, "cache/new", "new")
+	setUserXattr(t, filepath.Join(upper, "cache"), "user.overlay.opaque", "y")
+	writeUpperFile(t, images, deletedFilesFilename, `["lock"]`)
+	writeUpperFile(t, target, "lock", "keep")
+	writeUpperFile(t, target, "removed", "base")
+	writeUpperFile(t, target, "deleted", "base")
+	writeUpperFile(t, target, "cache/old", "stale")
+	cmd := exec.Command("tar", "--xattrs", "--xattrs-exclude=trusted.*", "-C", upper, "-cf", filepath.Join(images, rootfsDiffFilename), ".")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.NoError(t, ApplyOverlay(images, target, testBundle(t), testr.New(t)))
+	require.NoFileExists(t, filepath.Join(target, "removed"))
+	require.NoFileExists(t, filepath.Join(target, "cache/old"))
+	require.NoFileExists(t, filepath.Join(target, "deleted"))
+	require.FileExists(t, filepath.Join(target, "cache/new"))
+	require.FileExists(t, filepath.Join(target, ".wh.lock"))
+	require.FileExists(t, filepath.Join(target, "lock"))
+}
+
+func TestOverlayHardLinkToMountedFile(t *testing.T) {
+	upper, images := t.TempDir(), t.TempDir()
+	writeUpperFile(t, upper, "a", "edit")
+	require.NoError(t, os.Link(filepath.Join(upper, "a"), filepath.Join(upper, "b")))
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+	require.NoError(t, err)
+	// Either name may carry the data, depending on directory order.
+	for mounted, visible := range map[string]string{"a": "b", "b": "a"} {
+		target := t.TempDir()
+		writeUpperFile(t, target, mounted, "base")
+		require.NoError(t, ApplyRootfsDiff(images, target, []string{mounted}, testBundle(t), testr.New(t)))
+		for name, want := range map[string]string{mounted: "base", visible: "edit"} {
+			got, err := os.ReadFile(filepath.Join(target, name))
+			require.NoError(t, err)
+			require.Equal(t, want, string(got), name)
 		}
-		if found {
-			t.Fatal("expected found=false for empty upperDir")
-		}
+	}
+}
+
+func TestOverlayFileReplacesDirectory(t *testing.T) {
+	upper, images, target := t.TempDir(), t.TempDir(), t.TempDir()
+	writeUpperFile(t, upper, "cache", "file")
+	writeUpperFile(t, target, "cache/old", "old")
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+	require.NoError(t, err)
+	require.NoError(t, ApplyRootfsDiff(images, target, nil, testBundle(t), testr.New(t)))
+	got, err := os.ReadFile(filepath.Join(target, "cache"))
+	require.NoError(t, err)
+	require.Equal(t, "file", string(got))
+}
+
+func TestOverlayFileCannotReplaceMountAncestor(t *testing.T) {
+	upper, images, target := t.TempDir(), t.TempDir(), t.TempDir()
+	writeUpperFile(t, upper, "tree", "file")
+	writeUpperFile(t, target, "tree/mounted", "keep")
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+	require.NoError(t, err)
+	err = ApplyRootfsDiff(images, target, []string{"tree/mounted"}, testBundle(t), testr.New(t))
+	require.ErrorContains(t, err, "containing a mount point")
+	require.FileExists(t, filepath.Join(target, "tree/mounted"))
+	entries, err := os.ReadDir(target)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func TestOverlayCopyUp(t *testing.T) {
+	upper, target, images := t.TempDir(), t.TempDir(), t.TempDir()
+	for name, content := range map[string]string{"same": "edit", "larger": "modified"} {
+		writeUpperFile(t, upper, name, content)
+		writeUpperFile(t, target, name, "base")
+	}
+	// Replacement must not truncate another name for the same inode.
+	require.NoError(t, os.Link(filepath.Join(target, "same"), filepath.Join(target, "other")))
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{
+		Exclusions: types.OverlaySettings{Exclusions: []string{"/same"}},
+		Keep:       []string{"/same"},
 	})
+	require.NoError(t, err)
+	require.NoError(t, ApplyRootfsDiff(images, target, nil, testBundle(t), testr.New(t)))
+	for name, want := range map[string]string{"same": "edit", "larger": "modified", "other": "base"} {
+		got, err := os.ReadFile(filepath.Join(target, name))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got), name)
+	}
+}
+
+func TestOverlayWhiteoutXattr(t *testing.T) {
+	upper, images := t.TempDir(), t.TempDir()
+	for _, name := range []string{"dir/a*", "dir/a\nb", "dir/abc ", "dir/abc"} {
+		writeUpperFile(t, upper, name, "")
+	}
+	for _, name := range []string{"dir/a*", "dir/a\nb", "dir/abc "} {
+		err := unix.Setxattr(filepath.Join(upper, name), "user.overlay.whiteout", nil, 0)
+		if errors.Is(err, unix.ENOTSUP) {
+			t.Skip("filesystem does not support user xattrs")
+		}
+		require.NoError(t, err)
+	}
+	diff, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{Keep: []string{"/dir/a*"}})
+	require.NoError(t, err)
+	members, err := archiveMembers(diff.Path)
+	require.NoError(t, err)
+	require.Contains(t, members, "dir/abc")
+	require.NotContains(t, members, "dir/a*")
+	require.NotContains(t, members, "dir/a\nb")
+	require.NotContains(t, members, "dir/abc ")
+	data, err := os.ReadFile(filepath.Join(images, deletedFilesFilename))
+	require.NoError(t, err)
+	require.JSONEq(t, `["dir/a\nb","dir/a*","dir/abc "]`, string(data))
+}
+
+func applyDeletionLists(t *testing.T, images, target string, mounts []string) error {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(images, opaqueDirsFilename)); errors.Is(err, os.ErrNotExist) {
+		writeUpperFile(t, images, opaqueDirsFilename, "[]")
+	}
+	return ApplyRootfsDiff(images, target, mounts, "", testr.New(t))
+}
+
+func TestApplyDeletedFilesAtRoot(t *testing.T) {
+	// os.Root refuses a path that resolves through an absolute symlink.
+	images, dir := t.TempDir(), t.TempDir()
+	dir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	file := filepath.Join(dir, "removed")
+	require.NoError(t, os.Symlink("missing", file))
+	rel, err := filepath.Rel("/", file)
+	require.NoError(t, err)
+	require.True(t, filepath.IsLocal(rel))
+	data, err := json.Marshal([]string{rel})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(images, deletedFilesFilename), data, 0600))
+	require.NoError(t, applyDeletionLists(t, images, "/", nil))
+	_, err = os.Lstat(file)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestOverlayRoundTrip captures a real OverlayFS upperdir and restores it
+// into a root with a directory volume and a file mounted over an archived
+// file. Only the volume is recorded at capture, as a runtime hook's mount
+// would not be.
+func TestOverlayRoundTrip(t *testing.T) {
+	if !inMountNamespace(t) {
+		return
+	}
+	lower, upper, work, merged := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	target, images, volume, hosts := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{lower, target} {
+		for _, name := range []string{"changed", "removed", "opaque/old", "hosts", "volume/changed", "volume/removed"} {
+			writeUpperFile(t, dir, name, "base")
+		}
+	}
+	writeUpperFile(t, volume, "changed", "base")
+	writeUpperFile(t, volume, "removed", "base")
+	opts := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work + ",userxattr"
+	if err := unix.Mount("overlay", merged, "overlay", 0, opts); errors.Is(err, unix.EPERM) {
+		t.Skip("cannot mount OverlayFS in a user namespace")
+	} else {
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { require.NoError(t, unix.Unmount(merged, 0)) })
+	writeUpperFile(t, merged, "changed", "copy")
+	require.NoError(t, os.Remove(filepath.Join(merged, "removed")))
+	require.NoError(t, os.RemoveAll(filepath.Join(merged, "opaque")))
+	writeUpperFile(t, merged, "opaque/new", "new")
+	require.NoError(t, os.Chmod(filepath.Join(merged, "opaque"), 0o700))
+	writeUpperFile(t, merged, "hosts", "source")
+	writeUpperFile(t, merged, "volume/changed", "hidden")
+	require.NoError(t, os.Remove(filepath.Join(merged, "volume/removed")))
+
+	writeUpperFile(t, hosts, "hosts", "mounted")
+	for source, mount := range map[string]string{
+		volume:                        filepath.Join(target, "volume"),
+		filepath.Join(hosts, "hosts"): filepath.Join(target, "hosts"),
+	} {
+		require.NoError(t, unix.Mount(source, mount, "", unix.MS_BIND, ""))
+		t.Cleanup(func() { require.NoError(t, unix.Unmount(mount, 0)) })
+	}
+	diff, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{BindMountDests: []string{"/volume"}})
+	require.NoError(t, err)
+	members, err := archiveMembers(diff.Path)
+	require.NoError(t, err)
+	require.NotContains(t, members, "removed")
+	require.Contains(t, members, "hosts")
+	require.NoError(t, ApplyOverlay(images, target, testBundle(t), testr.New(t)))
+	require.NoFileExists(t, filepath.Join(target, "removed"))
+	require.NoFileExists(t, filepath.Join(target, "opaque/old"))
+	info, err := os.Stat(filepath.Join(target, "opaque"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	for name, want := range map[string]string{
+		"changed": "copy", "opaque/new": "new", "hosts": "mounted",
+		"volume/changed": "base", "volume/removed": "base",
+	} {
+		got, err := os.ReadFile(filepath.Join(target, name))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got), name)
+	}
+}
+
+func TestApplyRootfsDiffSkipsMountPoints(t *testing.T) {
+	upper, target, images := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{"hosts", "volume/data", "volumes"} {
+		writeUpperFile(t, upper, name, "archived")
+	}
+	writeUpperFile(t, target, "hosts", "mounted")
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+	require.NoError(t, err)
+	require.NoError(t, ApplyRootfsDiff(images, target, []string{"hosts", "volume"}, testBundle(t), testr.New(t)))
+	got, err := os.ReadFile(filepath.Join(target, "hosts"))
+	require.NoError(t, err)
+	require.Equal(t, "mounted", string(got))
+	require.NoDirExists(t, filepath.Join(target, "volume"))
+	require.FileExists(t, filepath.Join(target, "volumes"))
+}
+
+func TestApplyDeletedFilesKeepsMountPoints(t *testing.T) {
+	images, target := t.TempDir(), t.TempDir()
+	for _, name := range []string{"hosts", "volume/data", "tree/mount/data", "tree/other", "opaque/mount/data", "opaque/old"} {
+		writeUpperFile(t, target, name, "base")
+	}
+	writeUpperFile(t, images, deletedFilesFilename, `["hosts", "volume/data", "tree"]`)
+	writeUpperFile(t, images, opaqueDirsFilename, `["opaque"]`)
+	mountPoints := []string{"hosts", "volume", "tree/mount", "opaque/mount"}
+	upper := t.TempDir()
+	writeUpperFile(t, upper, "opaque/new", "data")
+	require.NoError(t, os.Chmod(filepath.Join(upper, "opaque"), 0o700))
+	output, err := exec.Command("tar", "-C", upper, "-cf", filepath.Join(images, rootfsDiffFilename), ".").CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.NoError(t, ApplyRootfsDiff(images, target, mountPoints, testBundle(t), testr.New(t)))
+	info, err := os.Stat(filepath.Join(target, "opaque"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	require.FileExists(t, filepath.Join(target, "opaque/new"))
+	for _, name := range []string{"hosts", "volume/data", "tree/mount/data", "opaque/mount/data"} {
+		require.FileExists(t, filepath.Join(target, name))
+	}
+	require.NoFileExists(t, filepath.Join(target, "tree/other"))
+	require.NoFileExists(t, filepath.Join(target, "opaque/old"))
+}
+
+func TestApplyDeletedFilesEmptiesOpaqueDirectories(t *testing.T) {
+	upper, images, target := t.TempDir(), t.TempDir(), t.TempDir()
+	writeUpperFile(t, target, "opaque/old/data", "base")
+	writeUpperFile(t, target, "replaced", "base")
+	for _, name := range []string{"opaque", "replaced", "missing"} {
+		path := filepath.Join(upper, name)
+		require.NoError(t, os.Mkdir(path, 0o700))
+		setUserXattr(t, path, "user.overlay.opaque", "y")
+	}
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+	require.NoError(t, err)
+	require.NoError(t, ApplyRootfsDiff(images, target, nil, testBundle(t), testr.New(t)))
+	for _, name := range []string{"opaque", "replaced", "missing"} {
+		entries, err := os.ReadDir(filepath.Join(target, name))
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	}
+}
+
+func TestOpaqueDirectoryRequiresArchive(t *testing.T) {
+	upper, images, target := t.TempDir(), t.TempDir(), t.TempDir()
+	writeUpperFile(t, upper, "opaque/new", "new")
+	setUserXattr(t, filepath.Join(upper, "opaque"), "user.overlay.opaque", "y")
+	writeUpperFile(t, images, rootfsDiffFilename+"/occupied", "")
+	_, err := CaptureRootfsDiff(upper, images, RootfsDiffOptions{})
+	require.ErrorIs(t, err, ErrIncompleteOverlay)
+	require.NoError(t, os.RemoveAll(filepath.Join(images, rootfsDiffFilename)))
+	writeUpperFile(t, target, "opaque/old", "base")
+	require.ErrorContains(t, ApplyRootfsDiff(images, target, nil, testBundle(t), testr.New(t)), "missing rootfs diff")
+	require.FileExists(t, filepath.Join(target, "opaque/old"))
+}
+
+// inMountNamespace reruns the calling test as root of new user and mount
+// namespaces, where it can mount without privileges, and reports whether
+// this is the rerun. Mounts in a mount namespace owned by a new user
+// namespace never propagate back to the host.
+func inMountNamespace(t *testing.T) bool {
+	t.Helper()
+	const env = "SNAPSHOT_TEST_MOUNT_NAMESPACE"
+	if os.Getenv(env) == t.Name() {
+		return true
+	}
+	child := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v")
+	child.Env = append(os.Environ(), env+"="+t.Name())
+	child.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+	}
+	output, err := child.CombinedOutput()
+	if errors.Is(err, syscall.EPERM) {
+		t.Skip("user and mount namespace creation is unavailable")
+	}
+	if err != nil {
+		t.Fatalf("%s in user and mount namespaces: %v\n%s", t.Name(), err, output)
+	}
+	if bytes.Contains(output, []byte("--- SKIP")) {
+		t.Skipf("skipped in user and mount namespaces:\n%s", output)
+	}
+	return false
+}
+
+// writeWhiteout creates the 0:0 character device OverlayFS uses to mark a
+// deletion. Linux 5.8 and newer let an unprivileged user create one.
+func writeWhiteout(t *testing.T, dir, rel string) {
+	t.Helper()
+	path := filepath.Join(dir, rel)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	err := unix.Mknod(path, unix.S_IFCHR, 0)
+	if errors.Is(err, unix.EPERM) {
+		t.Skip("cannot create an OverlayFS whiteout device")
+	}
+	require.NoError(t, err)
+}
+
+func setUserXattr(t *testing.T, path, name, value string) {
+	t.Helper()
+	err := unix.Setxattr(path, name, []byte(value), 0)
+	if errors.Is(err, unix.ENOTSUP) {
+		t.Skip("filesystem does not support user xattrs")
+	}
+	require.NoError(t, err)
 }
 
 func TestApplyDeletedFiles(t *testing.T) {
-	log := testr.New(t)
-
 	t.Run("deletes listed files from target", func(t *testing.T) {
 		checkpointDir := t.TempDir()
 		targetRoot := t.TempDir()
@@ -652,8 +1012,8 @@ func TestApplyDeletedFiles(t *testing.T) {
 			t.Fatalf("write deleted-files.json: %v", err)
 		}
 
-		if err := ApplyDeletedFiles(checkpointDir, targetRoot, log); err != nil {
-			t.Fatalf("ApplyDeletedFiles: %v", err)
+		if err := applyDeletionLists(t, checkpointDir, targetRoot, nil); err != nil {
+			t.Fatalf("apply deletion list: %v", err)
 		}
 
 		if _, err := os.Stat(filepath.Join(targetRoot, "old-cache")); !os.IsNotExist(err) {
@@ -662,9 +1022,26 @@ func TestApplyDeletedFiles(t *testing.T) {
 	})
 
 	t.Run("missing deleted-files.json is a no-op", func(t *testing.T) {
-		if err := ApplyDeletedFiles(t.TempDir(), t.TempDir(), log); err != nil {
-			t.Fatalf("ApplyDeletedFiles: %v", err)
+		if err := applyDeletionLists(t, t.TempDir(), t.TempDir(), nil); err != nil {
+			t.Fatalf("apply deletion list: %v", err)
 		}
+	})
+
+	t.Run("reject root and non-local paths", func(t *testing.T) {
+		images, target := t.TempDir(), t.TempDir()
+		writeUpperFile(t, target, "keep", "base")
+		writeUpperFile(t, images, deletedFilesFilename, `[".", "/keep", "sub/../keep"]`)
+		require.NoError(t, applyDeletionLists(t, images, target, nil))
+		require.FileExists(t, filepath.Join(target, "keep"))
+	})
+
+	t.Run("symlink cannot redirect a deletion outside the root", func(t *testing.T) {
+		images, target, outside := t.TempDir(), t.TempDir(), t.TempDir()
+		writeUpperFile(t, outside, "keep", "base")
+		require.NoError(t, os.Symlink(outside, filepath.Join(target, "link")))
+		writeUpperFile(t, images, deletedFilesFilename, `["link/keep"]`)
+		require.Error(t, applyDeletionLists(t, images, target, nil))
+		require.FileExists(t, filepath.Join(outside, "keep"))
 	})
 
 	t.Run("path traversal entry is skipped", func(t *testing.T) {
@@ -691,8 +1068,8 @@ func TestApplyDeletedFiles(t *testing.T) {
 			t.Fatalf("write deleted-files.json: %v", err)
 		}
 
-		if err := ApplyDeletedFiles(checkpointDir, targetRoot, log); err != nil {
-			t.Fatalf("ApplyDeletedFiles: %v", err)
+		if err := applyDeletionLists(t, checkpointDir, targetRoot, nil); err != nil {
+			t.Fatalf("apply deletion list: %v", err)
 		}
 
 		// The file outside targetRoot must still exist
@@ -713,8 +1090,8 @@ func TestApplyDeletedFiles(t *testing.T) {
 			t.Fatalf("write deleted-files.json: %v", err)
 		}
 
-		if err := ApplyDeletedFiles(checkpointDir, targetRoot, log); err != nil {
-			t.Fatalf("ApplyDeletedFiles: %v", err)
+		if err := applyDeletionLists(t, checkpointDir, targetRoot, nil); err != nil {
+			t.Fatalf("apply deletion list: %v", err)
 		}
 	})
 
@@ -730,8 +1107,8 @@ func TestApplyDeletedFiles(t *testing.T) {
 			t.Fatalf("write deleted-files.json: %v", err)
 		}
 
-		if err := ApplyDeletedFiles(checkpointDir, targetRoot, log); err != nil {
-			t.Fatalf("ApplyDeletedFiles: %v", err)
+		if err := applyDeletionLists(t, checkpointDir, targetRoot, nil); err != nil {
+			t.Fatalf("apply deletion list: %v", err)
 		}
 	})
 }
@@ -774,7 +1151,7 @@ func TestRootfsDiffPreservesCapabilities(t *testing.T) {
 	if _, err := CaptureRootfsDiff(upperDir, checkpointDir, RootfsDiffOptions{}); err != nil {
 		t.Fatalf("CaptureRootfsDiff: %v", err)
 	}
-	if err := ApplyRootfsDiff(checkpointDir, targetRoot, testBundle(t), testr.New(t)); err != nil {
+	if err := ApplyRootfsDiff(checkpointDir, targetRoot, nil, testBundle(t), testr.New(t)); err != nil {
 		t.Fatalf("ApplyRootfsDiff: %v", err)
 	}
 

@@ -994,11 +994,10 @@ func dumpCheckpoint(
 // captureOverlay records the upperdir's rootfs diff and deleted files for a
 // dump in checkpointDir.
 //
-// Overlay rootfs diff capture is best-effort. Failures are logged but not
-// propagated — a checkpoint without overlay diffs is still valid for restore
-// (the base container image provides the filesystem). A full destination is fatal
-// at either write. Restore also requires a readable dump and every upperdir
-// file it references.
+// A full destination, an unreadable dump or an incomplete deletion list
+// fails the capture. The archive is best-effort only when the base image
+// supplies every referenced file and there are no opaque directories
+// to recreate.
 func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDir string, log logr.Logger) error {
 	referenced, err := criu.ReadReferencedPaths(checkpointDir)
 	if err != nil {
@@ -1009,7 +1008,7 @@ func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDi
 		BindMountDests: overlay.BindMountDests,
 		Keep:           referenced,
 	})
-	if errors.Is(err, snapshotruntime.ErrKeptFilesMissing) || snapshotruntime.FullDiskErrno(err) != nil {
+	if errors.Is(err, snapshotruntime.ErrIncompleteOverlay) || snapshotruntime.FullDiskErrno(err) != nil {
 		return fmt.Errorf("capture rootfs diff: %w", err)
 	}
 	if err != nil {
@@ -1017,12 +1016,6 @@ func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDi
 	} else if len(diff.Kept) > 0 {
 		log.Info("Kept referenced files matched by rootfs exclusions",
 			"count", len(diff.Kept), "bytes", diff.KeptBytes, "paths", diff.Kept[:min(len(diff.Kept), 20)])
-	}
-	if _, err := snapshotruntime.CaptureDeletedFiles(upperDir, checkpointDir); err != nil {
-		if snapshotruntime.FullDiskErrno(err) != nil {
-			return fmt.Errorf("record deleted files: %w", err)
-		}
-		log.Error(err, "Failed to capture deleted files")
 	}
 	return nil
 }

@@ -68,7 +68,7 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 			t.Chdir(t.TempDir())
 			t.Setenv("OVERLAY_TEST_CASE", tc.name)
 			writeOverlayTestFile(t, "upper", "original", "as dumped")
-			writeOverlayTestFile(t, "upper", ".wh.removed", "")
+			writeOverlayTestWhiteout(t, "upper", "removed")
 			require.NoError(t, os.Mkdir("images", 0o700))
 			opts := &criurpc.CriuOpts{LeaveRunning: proto.Bool(tc.leaveRunning)}
 			data := &types.CheckpointManifest{Artifact: types.ArtifactManifest{ContentUID: "uid", ContainerName: "main"}}
@@ -92,6 +92,7 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 			members := overlayTestArchiveMembers(t, "images/rootfs-diff.tar")
 			assert.Contains(t, members, "./original")
 			assert.NotContains(t, members, "./resumed")
+			assert.NotContains(t, members, "./removed")
 			deleted, err := os.ReadFile("images/deleted-files.json")
 			require.NoError(t, err)
 			assert.JSONEq(t, `["removed"]`, string(deleted))
@@ -136,7 +137,7 @@ func serveOverlayDump(t *testing.T) {
 	}
 	if req.Opts.GetLeaveRunning() {
 		require.NoError(t, os.Rename("upper/original", "upper/resumed"))
-		require.NoError(t, os.Rename("upper/.wh.removed", "upper/.wh.later"))
+		require.NoError(t, os.Rename("upper/removed", "upper/later"))
 	}
 	// CRIU reports a failure such as a DUMP_FINISH plugin error only after
 	// post-dump.
@@ -157,6 +158,16 @@ func TestCaptureOverlayFailsWhenTheDumpCannotBeRead(t *testing.T) {
 	require.ErrorContains(t, err, "read the files the dump references")
 	require.ErrorContains(t, err, "files.img")
 	assert.NoFileExists(t, filepath.Join(checkpointDir, "rootfs-diff.tar"))
+}
+
+func TestCaptureOverlayFailsWhenDeletionsCannotBeRecorded(t *testing.T) {
+	upper, images := t.TempDir(), t.TempDir()
+	writeOverlayTestDump(t, images)
+	writeOverlayTestWhiteout(t, upper, "removed")
+	writeOverlayTestFile(t, images, "deleted-files.json/occupied", "")
+	err := captureOverlay(upper, types.OverlayManifest{}, images, logr.Discard())
+	require.ErrorIs(t, err, snapshotruntime.ErrIncompleteOverlay)
+	require.ErrorContains(t, err, "record deleted files")
 }
 
 func TestOverlayCannotPublishAfterArchiveRunsOutOfSpace(t *testing.T) {
@@ -203,7 +214,7 @@ func TestCaptureOverlayFailsWhenAReferencedFileMayBeMissing(t *testing.T) {
 	writeOverlayTestFile(t, checkpointDir, "rootfs-diff.tar/occupied", "")
 
 	err := captureOverlay(upperDir, types.OverlayManifest{}, checkpointDir, logr.Discard())
-	require.ErrorIs(t, err, snapshotruntime.ErrKeptFilesMissing)
+	require.ErrorIs(t, err, snapshotruntime.ErrIncompleteOverlay)
 }
 
 // Other rootfs diff failures stay best-effort when the image provides every
@@ -277,6 +288,19 @@ func writeOverlayTestFile(t *testing.T, dir, rel, data string) {
 	path := filepath.Join(dir, rel)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
+}
+
+// writeOverlayTestWhiteout creates the 0:0 character device OverlayFS uses to
+// mark a deletion. Linux 5.8 and newer let an unprivileged user create one.
+func writeOverlayTestWhiteout(t *testing.T, dir, rel string) {
+	t.Helper()
+	path := filepath.Join(dir, rel)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	err := unix.Mknod(path, unix.S_IFCHR, 0)
+	if errors.Is(err, unix.EPERM) {
+		t.Skip("cannot create an OverlayFS whiteout device")
+	}
+	require.NoError(t, err)
 }
 
 func overlayTestArchiveMembers(t *testing.T, path string) []string {
