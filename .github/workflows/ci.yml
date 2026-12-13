@@ -74,7 +74,22 @@ jobs:
           cache-dependency-path: |
             **/go.sum
             go.work.sum
-      - run: make test
+      - name: Run unit tests
+        run: |
+          # Ubuntu 24.04 restricts mounts inside unprivileged user namespaces.
+          # Grant userns only to the runtime test executable in this build.
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]; then
+            profile="$RUNNER_TEMP/overlay-tests"
+            cat > "$profile" <<EOF
+          abi <abi/4.0>,
+          profile snapshot-overlay-tests ${TMPDIR:-/tmp}/go-build*/b*/runtime.test flags=(unconfined) {
+            userns,
+          }
+          EOF
+            sudo apparmor_parser -a "$profile"
+            trap 'sudo apparmor_parser -R "$profile"' EXIT
+          fi
+          make test
       - name: Test operator E2E build
         working-directory: operator
         run: go test -tags snapshot_e2e ./...
