@@ -153,10 +153,7 @@ func BuildDumpOptions(
 		Pid:     proto.Int32(int32(state.PID)),
 		Root:    proto.String(state.RootFS),
 		LogFile: proto.String(dumpLogFilename),
-		// The dump always terminates the source process. Leaving it running is
-		// not a supported mode (a CUDA-locked source is never resumed), and the
-		// operator treats the source's death as the expected outcome of a
-		// successful capture.
+		// Only the executor that claimed a serving source can resume it.
 		LeaveRunning: proto.Bool(false),
 		// Always externalize network namespace
 		External: []string{fmt.Sprintf("net[%d]:extNetNs", state.NetNSInode)},
@@ -237,12 +234,31 @@ func SkipNetworkLock(criuOpts *criurpc.CriuOpts) {
 	criuOpts.NetworkLock = criurpc.CriuNetworkLockMethod_SKIP.Enum()
 }
 
-// ExecuteDump opens the image directory FD, runs the CRIU dump, and cleans up.
+type dumpNotify struct {
+	criulib.NoNotify
+	postDump func()
+	called   bool
+}
+
+func (n *dumpNotify) PostDump() error {
+	n.called = true
+	n.postDump()
+	// Returning an error here closes go-criu's socket without replying.
+	// Always acknowledge the notification so CRIU can finish releasing the
+	// source.
+	return nil
+}
+
+// ExecuteDump runs postDump, if supplied, after CRIU flushes the images and
+// before it releases the tasks. The duration includes the callback. CRIU
+// cannot act on a failure in postDump, so postDump keeps its own error for
+// the caller to check after ExecuteDump returns.
 func ExecuteDump(
 	criuOpts *criurpc.CriuOpts,
 	checkpointDir string,
 	settings *types.CRIUSettings,
 	log logr.Logger,
+	postDump func(),
 ) (time.Duration, error) {
 	imageDir, imageDirFD, err := openPathForCRIU(checkpointDir)
 	if err != nil {
@@ -258,7 +274,12 @@ func ExecuteDump(
 		return 0, err
 	}
 	criuClient.SetCriuPath(binary)
-	if err := criuClient.Dump(criuOpts, nil); err != nil {
+	var notify criulib.Notify
+	hook := &dumpNotify{postDump: postDump}
+	if postDump != nil {
+		notify = hook
+	}
+	if err := criuClient.Dump(criuOpts, notify); err != nil {
 		dumpDuration := time.Since(criuDumpStart)
 		dumpLogPath := filepath.Join(checkpointDir, dumpLogFilename)
 		log.Error(err, "CRIU dump failed",
@@ -274,6 +295,9 @@ func ExecuteDump(
 		return 0, withFullDiskErrno(fmt.Errorf("CRIU dump failed: %w", err))
 	}
 
+	if postDump != nil && !hook.called {
+		return 0, errors.New("CRIU completed the dump without the post-dump notification")
+	}
 	criuDumpDuration := time.Since(criuDumpStart)
 	log.Info("CRIU dump completed", "duration", criuDumpDuration)
 	return criuDumpDuration, nil

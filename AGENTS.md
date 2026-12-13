@@ -365,6 +365,29 @@ whose approach upstream has not decided; replace it with upstream's fix when
 there is one.
 
 
+## Capturing a consistent checkpoint
+
+CRIU's process images, the rootfs diff and the list of deleted files must
+describe the same moment. If a process writes to a file between the dump
+and the overlay read, CRIU can refuse to restore it with "File ... has bad
+size".
+
+For a serving source (`LeaveRunning`), read the overlay in CRIU's synchronous
+`post-dump` callback. CRIU has flushed the images and still holds the tasks
+while it waits for the reply. It then removes temporary links and releases
+the tasks. If the callback did not run, fail the checkpoint. Reading the
+overlay after `Dump` returns is safe only when the dump terminated the source.
+
+Put new reads of mutable workload state in the same callback. Steps that
+need the tasks running, such as the CUDA checkpoint and source handback,
+belong before or after the dump. Extend
+`TestCaptureCheckpointReadsOverlayAtPostDump` to check the order.
+
+The overlay excludes external mounts such as emptyDir and hostPath volumes.
+A restore opens those files on the destination. If the workload depends
+on a file it writes there, save it while CRIU holds the tasks and verify
+it on restore.
+
 ## Release and upgrade requirements
 
 Pushing this fork updates source and runs CI. It does not publish Doubleword

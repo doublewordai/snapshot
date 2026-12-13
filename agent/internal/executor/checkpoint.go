@@ -1229,12 +1229,35 @@ func dumpCheckpoint(
 	// successful dump keeps and a failed one removes, or by the agent's hold
 	// in its place. Past the deadline, the capture
 	// then fails at its commit, the first step after the dump that takes ctx.
-	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log)
+	readOverlay := func() error {
+		start := time.Now()
+		err := captureOverlay(state.UpperDir, data.Overlay, checkpointDir, log)
+		timings.OverlayCaptureDuration = time.Since(start)
+		return failStep(StepCaptureOverlay, err)
+	}
+	// With LeaveRunning a writer can change a file as soon as Dump returns.
+	// CRIU waits for our post-dump reply with the tasks still seized and
+	// the temporary links for unlinked files still in place.
+	var postDump func()
+	var overlayErr error
+	if criuOpts.GetLeaveRunning() && state.UpperDir != "" {
+		postDump = func() { overlayErr = readOverlay() }
+	}
+	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log, postDump)
 	if err != nil {
-		return failStep(StepDumpCRIU, err)
+		// CRIU can still fail after a failed overlay read. The dump is the
+		// step that failed; the overlay error stays in the message.
+		return failStep(StepDumpCRIU, errors.Join(err, overlayErr))
+	}
+	if overlayErr != nil {
+		return overlayErr
 	}
 	timings.CRIUDumpDuration = criuDumpDuration
-	timings.SourceEnded = true
+	timings.SourceEnded = !criuOpts.GetLeaveRunning()
+	if postDump != nil {
+		// The phase summary and compression policy account for these separately.
+		timings.CRIUDumpDuration -= timings.OverlayCaptureDuration
+	}
 	// Only the timing summary reads these, so a missing file costs the
 	// breakdown, not the checkpoint.
 	dumpStats, statsErr := criu.ReadDumpStats(checkpointDir)
@@ -1259,12 +1282,8 @@ func dumpCheckpoint(
 		return failStep(StepUpdateManifest, err)
 	}
 
-	if state.UpperDir != "" {
-		overlayCaptureStart := time.Now()
-		if err := captureOverlay(state.UpperDir, data.Overlay, checkpointDir, log); err != nil {
-			return failStep(StepCaptureOverlay, err)
-		}
-		timings.OverlayCaptureDuration = time.Since(overlayCaptureStart)
+	if state.UpperDir != "" && postDump == nil {
+		return readOverlay()
 	}
 
 	return nil
