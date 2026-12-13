@@ -27,7 +27,7 @@ func MinimumImageSize(procRoot string, pids []int) (int64, error) {
 	for _, pid := range pids {
 		anon, err := readRssAnon(procRoot, pid)
 		if errors.Is(err, fs.ErrNotExist) {
-			continue // exited since pids was listed: it has no memory to dump
+			continue
 		}
 		if err != nil {
 			return 0, err
