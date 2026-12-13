@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/agent/pkg/provenance"
 	"github.com/ai-dynamo/snapshot/api/podcontract"
@@ -218,6 +219,33 @@ func (w *NodeController) resumableRemoteCapture(content *snapshotv1alpha1.PodSna
 	}
 	_, executed := w.executedCaptures.Load(content.UID)
 	return !executed
+}
+
+// After a restart a source may still be suspended in CUDA or frozen for
+// CRIU. Only stop the exact container this provider reserved, after the
+// artifact lookup and under the same claim as a capture. A failure to stop
+// must requeue the work order: a terminal status would prevent another try.
+func (w *NodeController) failInterruptedRemoteCapture(
+	ctx context.Context, content *snapshotv1alpha1.PodSnapshotContent, pod *corev1.Pod, containerName string,
+) error {
+	a := content.Annotations
+	id := a[remoteCaptureContainerID]
+	// A status write can fail after this process already handed the source
+	// back. Do not kill that worker or a replacement for an earlier attempt.
+	if a[remoteCaptureAttempt] != "" && a[remoteCaptureAttempt] != w.captureAttemptID &&
+		a[remoteCapturePodUID] == string(pod.UID) && id != "" && id == snapshotruntime.StripCRIScheme(reportedContainerID(pod, containerName)) {
+		if err := w.validateRuntimePodUID(ctx, id, pod); err != nil {
+			if errors.Is(err, errRuntimeIdentityUnavailable) {
+				return err
+			}
+			return w.captureStatus.setSnapshotContentFailed(ctx, content, "CaptureOutcomeUnknown", err)
+		}
+		if err := w.runtime.TerminateContainer(ctx, id); err != nil {
+			return fmt.Errorf("stop interrupted capture source %q: %w", id, err)
+		}
+	}
+	return w.captureStatus.setSnapshotContentFailed(ctx, content, "CaptureOutcomeUnknown",
+		errors.New("previous remote capture attempt has no committed artifact; create a new source instead of replaying the dump"))
 }
 
 func (w *NodeController) validateRemoteArtifact(ctx context.Context, pod *corev1.Pod, artifact *restoreArtifact) error {
