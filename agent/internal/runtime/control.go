@@ -227,22 +227,50 @@ func WritePodControlSentinel(kubeletRootDir, podUID, containerName, name string,
 	})
 }
 
-// ControlSentinelExists reports whether a sentinel exists in the workload
-// container's snapshot-control volume. It returns an error when the container's
-// control mount cannot be inspected, so callers do not mistake an inaccessible
-// volume for a missing sentinel. Only a regular file counts; anything else
-// under the name is an error.
-func ControlSentinelExists(hostPID int, name string) (bool, error) {
-	return controlSentinelExists(HostProcPath, hostPID, name)
+func readSentinelInDir(dir *os.File, name string) ([]byte, error) {
+	if name == "" || name != filepath.Base(name) || name == ".." {
+		return nil, fmt.Errorf("invalid control sentinel name %q", name)
+	}
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open control sentinel %s in %s: %w", name, dir.Name(), err)
+	}
+	file := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("control sentinel %s is not a regular file", file.Name())
+	}
+	const maxSize = 4096
+	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSize {
+		return nil, fmt.Errorf("control sentinel %s exceeds %d bytes", file.Name(), maxSize)
+	}
+	return data, nil
 }
 
-func controlSentinelExists(procRoot string, hostPID int, name string) (bool, error) {
+// ReadControlSentinel reads the marker through the container's control mount.
+// A missing marker returns nil, while an inaccessible mount returns an error.
+func ReadControlSentinel(hostPID int, name string) ([]byte, error) {
+	return readControlSentinel(HostProcPath, hostPID, name)
+}
+
+func readControlSentinel(procRoot string, hostPID int, name string) ([]byte, error) {
 	dir, err := openContainerControlDir(procRoot, hostPID)
 	if err != nil {
-		return false, fmt.Errorf("control sentinel %q: %w", name, err)
+		return nil, fmt.Errorf("control sentinel %q: %w", name, err)
 	}
 	defer dir.Close()
-	return controlSentinelExistsAt(dir, name)
+	return readSentinelInDir(dir, name)
 }
 
 // PodControlSentinelExists checks the named files in the physical Pod's control volume.

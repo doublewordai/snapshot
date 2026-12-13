@@ -240,15 +240,15 @@ func TestWriteRefreshEnvironmentWithoutProcess(t *testing.T) {
 	}
 }
 
-func TestControlSentinelExists(t *testing.T) {
+func TestReadControlSentinel(t *testing.T) {
 	procRoot, pid, controlDir := fakeContainer(t)
 	check := func(wantExists, wantErr bool) {
 		t.Helper()
-		exists, err := controlSentinelExists(procRoot, pid, "restore-complete")
+		data, err := readControlSentinel(procRoot, pid, "restore-complete")
 		if (err != nil) != wantErr {
 			t.Fatalf("err = %v, want error %v", err, wantErr)
 		}
-		if exists != wantExists {
+		if exists := data != nil; exists != wantExists {
 			t.Fatalf("exists = %v, want %v", exists, wantExists)
 		}
 	}
@@ -268,14 +268,18 @@ func TestControlSentinelExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, false)
+	if err := os.WriteFile(path, make([]byte, 4097), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
 }
 
-func TestControlSentinelExistsWithoutControlDir(t *testing.T) {
+func TestReadControlSentinelWithoutControlDir(t *testing.T) {
 	procRoot, pid, controlDir := fakeContainer(t)
 	if err := os.Remove(controlDir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := controlSentinelExists(procRoot, pid, "restore-complete"); err == nil {
+	if _, err := readControlSentinel(procRoot, pid, "restore-complete"); err == nil {
 		t.Fatal("expected an error for a missing control mount")
 	}
 }

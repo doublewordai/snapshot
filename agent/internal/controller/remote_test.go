@@ -119,7 +119,7 @@ func TestRemoteRestoreRevalidatesBeforeExecution(t *testing.T) {
 				}})
 			case "completed before agent restart":
 				f.local.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodConditionType(podcontract.RestoredCondition), Status: corev1.ConditionFalse, Reason: podcontract.RestoreReasonInProgress}}
-				f.controller.controlSentinelExistsFn = func(int, string) (bool, error) { return true, nil }
+				f.controller.readControlSentinelFn = func(int, string) ([]byte, error) { return []byte("pid=1\n"), nil }
 			}
 			err := f.controller.runRestore(ctx, f.local, plan, "main", testContainerID, time.Time{}, name == "completed before agent restart")
 			if name == "success" {
@@ -621,6 +621,81 @@ func TestRemoteCleanupHonoursProtectionAfterAnnotationEdit(t *testing.T) {
 			require.ErrorContains(t, f.controller.reconcileCapture(context.Background(), f.content.Name), "artifact still referenced")
 			_, err = os.Stat(root)
 			require.NoError(t, err)
+		})
+	}
+}
+
+type captureRecoveryRuntime struct {
+	*fakeRuntime
+	stops   []string
+	stopErr error
+}
+
+func (r *captureRecoveryRuntime) TerminateContainer(_ context.Context, id string) error {
+	r.stops = append(r.stops, id)
+	return r.stopErr
+}
+
+func TestRemoteInterruptedCaptureStopsOnlyItsSource(t *testing.T) {
+	for _, name := range []string{"restart", "stop failed", "provider replaced", "container replaced", "runtime mismatch", "committed", "same process", "busy"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := makeRemoteFixture(t)
+			w := f.controller
+			rt := &captureRecoveryRuntime{fakeRuntime: &fakeRuntime{podUID: string(f.local.UID)}}
+			w.runtime = rt
+			w.captureAttemptID = "new-agent"
+			id := containerIDForName(f.local, "main")
+			a := f.content.Annotations
+			a[remoteCaptureStarted], a[remoteCaptureAttempt] = "true", "old-agent"
+			a[remoteCapturePodUID], a[remoteCaptureContainerID] = string(f.local.UID), id
+			switch name {
+			case "provider replaced":
+				a[remoteCapturePodUID] = "old-pod"
+			case "container replaced":
+				a[remoteCaptureContainerID] = "old-container"
+			case "runtime mismatch":
+				rt.podUID = "other-pod"
+			case "committed":
+				path, err := nsmount.ResolveArtifactPath(w.config.Storage.BasePath, string(f.content.UID), "main")
+				require.NoError(t, err)
+				require.NoError(t, os.MkdirAll(path, 0o700))
+				require.NoError(t, agenttypes.WriteManifest(path, &agenttypes.CheckpointManifest{Artifact: agenttypes.ArtifactManifest{ContentUID: string(f.content.UID), ContainerName: "main"}}))
+			case "same process":
+				a[remoteCaptureAttempt] = w.captureAttemptID
+				w.executedCaptures.Store(f.content.UID, struct{}{})
+			case "stop failed":
+				rt.stopErr = errors.New("CRI unavailable")
+			case "busy":
+				w.capturingContainers.Store(string(f.local.UID)+"/main", "other-content")
+			}
+			require.NoError(t, w.client.Update(ctx, f.content))
+			err := w.reconcileCapture(ctx, f.content.Name)
+			if name == "stop failed" {
+				require.ErrorIs(t, err, rt.stopErr)
+				require.False(t, isContentTerminal(getContent(t, w, f.content.Name)))
+				rt.stopErr = nil
+				err = w.reconcileCapture(ctx, f.content.Name)
+			}
+			require.NoError(t, err)
+			assert.False(t, f.capture.wasCalled())
+			saved := getContent(t, w, f.content.Name)
+			switch name {
+			case "restart":
+				assert.Equal(t, []string{id}, rt.stops)
+			case "stop failed":
+				assert.Equal(t, []string{id, id}, rt.stops)
+			default:
+				assert.Empty(t, rt.stops)
+			}
+			switch name {
+			case "committed":
+				assert.True(t, isContentReady(saved))
+			case "busy":
+				assert.False(t, isContentTerminal(saved))
+			default:
+				assert.True(t, isContentFailed(saved))
+			}
 		})
 	}
 }

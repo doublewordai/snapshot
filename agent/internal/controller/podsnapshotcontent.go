@@ -172,10 +172,6 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 	if recovered, err := w.recoverCommittedArtifact(ctx, content, contentUID, containerName, artifactPath); recovered || err != nil {
 		return err
 	}
-	if w.remote != nil && content.Annotations[remoteCaptureStarted] != "" && !w.resumableRemoteCapture(content) {
-		return w.setSnapshotContentFailed(ctx, content, "CaptureOutcomeUnknown",
-			fmt.Errorf("previous remote capture attempt has no committed artifact; create a new source instead of replaying the dump"))
-	}
 
 	// Several work orders can name one pod, and everything below draws conclusions from live pod
 	// state — including a sweep that SIGKILLs its containers. Only the owner may. A non-owner
@@ -207,6 +203,10 @@ func (w *NodeController) reconcileCapture(ctx context.Context, name string) erro
 		return nil
 	}
 	defer w.capturingContainers.Delete(claim)
+
+	if w.remote != nil && content.Annotations[remoteCaptureStarted] != "" && !w.resumableRemoteCapture(content) {
+		return w.failInterruptedRemoteCapture(ctx, content, pod, containerName)
+	}
 
 	probe := findCheckpointReadinessProbe(content, containerName)
 	resumeSource := probe != nil && probe.ResumeSource
