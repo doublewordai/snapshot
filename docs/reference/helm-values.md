@@ -63,6 +63,7 @@ values, see [values.yaml](../../charts/snapshot/values.yaml).
 | `pageBroker.transferEngine.modelStreamer` | `{}`                      | Tuning for the engine that reads S3 restores, written as given; keys are in [Model Streamer configuration](../../agent/pagebroker/MODEL_STREAMER.md).                                                |
 | `pageBroker.transferEngine.modelStreamer.restoreBatchBytes` | `10000000000`             | S3 restore batch and shared admission budget in bytes; an oversized file runs alone. Does not cap total staging memory. |
 | `pageBroker.transferEngine.modelStreamer.restorePreparationSlots` | `3`                       | Retained batches per S3 restore, including preparation in progress; 1–20. Does not increase native download admission limits. |
+| `pageBroker.transferEngine.modelStreamer.restorePreallocate` | `true`                    | Reserve each S3 restore staging file before it downloads. `false` can be faster on huge-page tmpfs, but a volume that fills during a restore crashes PageBroker; see [Restore Without Preallocation](../operate/configure-storage.md#restore-without-preallocation). |
 
 ## S3 Transfer Limits
 

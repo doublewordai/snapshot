@@ -92,9 +92,6 @@ bucket instead, set `storage.type: s3`.
 
 ### S3 Requirements
 
-- The S3 backend ships with the agent and PageBroker images of a Snapshot
-  release newer than v0.2.0. See
-  [S3 Snapshot Store](../get-started/prerequisites.md#s3-snapshot-store)
 - `storage.type: s3` requires `operator.bindNewContents: true`, because S3 has no
   legacy local-path checkpoint mode. The chart fails the render without it. See
   [Enable Artifact Addressing](#enable-artifact-addressing) for the rollout order
@@ -557,6 +554,27 @@ Each agent pod requests 10 CPU and 33Gi of memory in total by default, including
 the GPU engine transfer buffers. Nodes must have that allocatable capacity.
 Limits are not checked at scheduling time.
 
+#### Nodes Where CPU and GPU Share Memory
+
+On a node whose CPU and GPU share one memory pool, such as NVIDIA GB10
+(DGX Spark, 128 GB), the staging volume, PageBroker's GPU transfer buffers and
+the workload's own GPU memory all come out of the same RAM:
+
+- A checkpoint needs room in that pool for its staged CPU image while the
+  workload is still running. With GPU CustomStorage, the GPU state is written
+  to the snapshot volume directly and does not pass through staging.
+- Size the requests and limits for the node rather than keeping the defaults,
+  which assume a large multi-GPU node. On a dedicated DGX Spark serving one
+  model of about 30 GB, a 1Gi request and a 48Gi limit for the agent, 8Gi and
+  64Gi for PageBroker, and `pageBroker.staging.sizeLimit=40Gi` checkpoint the
+  Nemotron 3.5 Lightning NIM (about 27 GiB) in about 6 seconds and restore it
+  in 6 to 7 seconds.
+- The small requests do not reserve that memory. While checkpoints run, keep
+  other workloads' memory off the node, or raise the requests.
+- Keep `pageBroker.restoreMode` at `direct` (the default): a restore then
+  reads the CPU images from the snapshot volume instead of copying them into
+  staging.
+
 ### Why the Staging Volume Needs a Cap
 
 Staging is an `emptyDir` with `medium: Memory`: a tmpfs living in the node's
@@ -623,6 +641,41 @@ would exceed `sizeLimit`; it does not guarantee protection from an OOM kill,
 and it has no way to know the size of a snapshot before CRIU writes it. The headroom above is what makes an oversized snapshot fail the checkpoint instead
 of the agent. Leaving `sizeLimit` missing, null, or empty falls back to the
 chart's `56Gi` default, not the node's allocatable memory.
+
+### Restore Without Preallocation
+
+By default, an S3 restore reserves each staging file before it downloads. A
+restore that does not fit is rejected at admission with `INSUFFICIENT_STORAGE`
+with either setting. If the volume fills after admission, the restore fails
+when it next reserves a file, and PageBroker returns `STORAGE_ERROR` with
+`checkpoint storage operation failed`; the response does not name `ENOSPC`.
+With `pageBroker.transferEngine.modelStreamer.restorePreallocate: false`,
+PageBroker skips the reservation and the download allocates pages as it writes
+them.
+
+> [!WARNING]
+> With `restorePreallocate: false`, a staging volume that fills after admission
+> crashes PageBroker with `SIGBUS`. Every checkpoint and restore in flight on
+> the node fails with it, including other tenants'. The agent only reports that
+> the PageBroker connection closed (`read PageBroker response: EOF`). To tell it
+> from other causes, check the `pagebroker` container in the agent Pod: it
+> restarts, and its last state is `terminated` with reason `Error` and
+> exit code 135 (128 + `SIGBUS`). Its previous logs
+> (`kubectl logs <agent-pod> -n <snapshot-ns> -c pagebroker --previous`) end
+> without a message about the failure.
+
+Before you set it to `false`, check that:
+
+- The staging volume has room for every restore and checkpoint that can run on
+  the node at the same time. PageBroker admits a restore by checking its files'
+  total logical size against `stagingBytes` and the volume's free space, but the
+  filesystem allocates each file in whole pages. A checkpoint reserves one byte
+  until Commit, when the agent has PageBroker upload it to the snapshot store,
+  so its files are not counted while they are written.
+  [Restore batching](../../agent/pagebroker/MODEL_STREAMER.md#restore-batching)
+  lists what to add up.
+- The node has that much RAM available. The staging volume is memory, and its
+  `sizeLimit` caps the volume without reserving the RAM.
 
 ### Upgrade from a Chart Without PageBroker
 
