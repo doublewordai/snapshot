@@ -1544,7 +1544,7 @@ def pod_progress(pods: list[client.V1Pod]) -> str:
     details = []
     for pod in pods[:10]:
         statuses = []
-        for status in pod.status.container_statuses or []:
+        for status in k8s.long_running_statuses(pod):
             statuses.append(f"{status.name}:{status.ready}")
         if not statuses:
             statuses.append("no container statuses")
@@ -1579,9 +1579,8 @@ def daemonset_detail(daemonset: client.V1DaemonSet) -> str:
 
 
 def pod_ready(pod: client.V1Pod) -> bool:
-    statuses = list(pod.status.container_statuses or [])
-    if statuses:
-        return all(status.ready for status in statuses)
+    if pod.status.container_statuses:
+        return k8s.pod_containers_ready(pod)
 
     for condition in pod.status.conditions or []:
         if condition.type == "Ready":

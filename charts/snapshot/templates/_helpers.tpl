@@ -460,3 +460,31 @@ absolute, normalized path, so a typo cannot mount an unintended directory.
   {{- fail "remoteControlPlane requires provenance.provider.enabled=true" -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "snapshot.seccompInitContainer" -}}
+# Deploy seccomp profile to host before starting the agent
+# This profile blocks io_uring syscalls that CRIU doesn't support
+{{- $initImage := .Values.daemonset.initContainer.image | default "busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0" }}
+- name: deploy-seccomp
+  image: {{ $initImage }}
+  # A digest cannot move, so re-pulling it every start is wasted work;
+  # anything else can, so keep pulling.
+  imagePullPolicy: {{ .Values.daemonset.initContainer.imagePullPolicy | default (contains "@sha256:" $initImage | ternary "IfNotPresent" "Always") }}
+  {{- with .Values.daemonset.initContainer.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  command:
+    - sh
+    - -c
+    - |
+      mkdir -p /host-seccomp/profiles
+      cp /seccomp-profiles/block-iouring.json /host-seccomp/profiles/block-iouring.json
+      echo "Deployed seccomp profile to /var/lib/kubelet/seccomp/profiles/block-iouring.json"
+  volumeMounts:
+    - name: seccomp-profiles
+      mountPath: /seccomp-profiles
+      readOnly: true
+    - name: host-seccomp
+      mountPath: /host-seccomp
+{{- end -}}

@@ -1639,7 +1639,7 @@ def print_snapshot_controller_logs(config: k8s.E2EConfig) -> None:
         return
     for pod in pods[:8]:
         print(f"snapshot pod {pod.metadata.name} phase={pod.status.phase}")
-        for container in pod.spec.containers:
+        for container in k8s.long_running_containers(pod.spec):
             print(f"--- container {container.name} ---")
             print(
                 k8s.pod_logs(

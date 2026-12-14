@@ -101,7 +101,9 @@ func main() {
 	}
 	// The controller, and the plugin when it registers, run until shutdown. If
 	// either stops early, the agent exits and the DaemonSet restarts it.
-	group, groupCtx := errgroup.WithContext(rootCtx)
+	agentCtx, stopAgent := nodeController.DrainOnShutdown(rootCtx)
+	defer stopAgent()
+	group, groupCtx := errgroup.WithContext(agentCtx)
 	// The plugin registers before the controller runs, so every restore knows
 	// whether the node has the restore proxy.
 	hostNamespace := os.Getenv(nri.HostNamespaceEnv)
@@ -117,11 +119,11 @@ func main() {
 		nodeController.RestoreWithoutProxy()
 	} else {
 		group.Go(func() error {
-			return untilShutdown(rootCtx, "NRI plugin", plugin.Wait(groupCtx))
+			return untilShutdown(agentCtx, "NRI plugin", plugin.Wait(groupCtx))
 		})
 	}
 	group.Go(func() error {
-		return untilShutdown(rootCtx, "snapshot node controller", nodeController.Run(groupCtx))
+		return untilShutdown(agentCtx, "snapshot node controller", nodeController.Run(groupCtx))
 	})
 	if runErr := group.Wait(); runErr != nil {
 		fatal(agentLog, runErr, "Snapshot agent exited with error")
