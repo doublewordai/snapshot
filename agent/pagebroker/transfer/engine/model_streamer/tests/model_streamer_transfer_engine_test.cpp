@@ -124,7 +124,6 @@ class ModelStreamerTransferEngineTest : public ::testing::Test {
     return result;
   }
 
-  ScopedEnvironment addressing_{"RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", "0"};
   ScopedEnvironment ca_{"AWS_CA_BUNDLE", nullptr};
   test::TemporaryDirectory root_;
   S3TransferOptions options_;
@@ -287,11 +286,47 @@ TEST_F(ModelStreamerTransferEngineTest, ReplacesTerminallyFailedRestoreSession)
     ASSERT_TRUE(restored);
     EXPECT_EQ(std::string(std::istreambuf_iterator<char>(restored), std::istreambuf_iterator<char>()), "recovered");
     EXPECT_EQ(starts, 2);
+    // No restore runs, so the coordinator and its session are gone.
+    EXPECT_EQ(ends, 2);
     EXPECT_NO_THROW(engine.StageRestore(prepare(), root / "third"));
-    EXPECT_EQ(starts, 2);
-    EXPECT_EQ(ends, 1);
+    EXPECT_EQ(starts, 3);
+    EXPECT_EQ(ends, 3);
   }
-  EXPECT_EQ(ends, 2);
+  EXPECT_EQ(ends, 3);
+}
+
+TEST_F(ModelStreamerTransferEngineTest, OverlappingRestoresShareOneSessionThatEndsWithTheLast)
+{
+  fail_first_session = false;
+  fake_s3_root = root_.path();
+  std::ofstream(root_.path() / "data") << "123456789";
+  // Longer than the responses are held.
+  options_.restore_timeout = std::chrono::seconds(10);
+  ModelStreamerTransferEngine engine(Config());
+  // Building the engine starts no session.
+  EXPECT_EQ(starts, 0U);
+
+  hold_responses = true;
+  auto first = std::async(std::launch::async, [&] { return engine.StageRestore(Prepared(), root_.path() / "first"); });
+  auto second = std::async(std::launch::async, [&] { return engine.StageRestore(Prepared(), root_.path() / "second"); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (next_submission_id != 2 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  // Both restores are inside the library on one session.
+  EXPECT_EQ(next_submission_id, 2U);
+  EXPECT_EQ(starts, 1U);
+  EXPECT_EQ(ends, 0U);
+  hold_responses = false;
+  EXPECT_NO_THROW(first.get());
+  EXPECT_NO_THROW(second.get());
+  // The session ended once, when the last of the two returned.
+  EXPECT_EQ(starts, 1U);
+  EXPECT_EQ(ends, 1U);
+
+  // A later restore gets a new coordinator and session, which end with it.
+  EXPECT_NO_THROW(engine.StageRestore(Prepared(), root_.path() / "third"));
+  EXPECT_EQ(starts, 2U);
+  EXPECT_EQ(ends, 2U);
 }
 
 TEST_F(ModelStreamerTransferEngineTest, ConfiguredStoreRequiresArtifactForStorageOperations)
@@ -466,27 +501,20 @@ TEST_F(ModelStreamerTransferEngineTest, RejectsUnappliedProcessSettingsBeforeNat
   EXPECT_EQ(starts, 0);
 }
 
-TEST_F(ModelStreamerTransferEngineTest, AcceptsMatchingAddressingSettings)
+TEST_F(ModelStreamerTransferEngineTest, AddressingModeDoesNotDependOnTheProcessEnvironment)
 {
-  for (const auto* value : {static_cast<const char*>(nullptr), "1", "0"}) {
-    ScopedEnvironment addressing(kS3VirtualAddressingEnv, value);
-    options_.connection.use_virtual_addressing = !value || std::string_view(value) == "1";
-    EXPECT_NO_THROW(ModelStreamerTransferEngine{Config()});
-    options_.connection.use_virtual_addressing = !options_.connection.use_virtual_addressing;
-    EXPECT_THROW(ModelStreamerTransferEngine{Config()}, std::invalid_argument);
+  for (const auto* value : {static_cast<const char*>(nullptr), "1", "0", "invalid"}) {
+    ScopedEnvironment addressing("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", value);
+    for (const bool use_virtual_addressing : {false, true}) {
+      options_.connection.use_virtual_addressing = use_virtual_addressing;
+      EXPECT_NO_THROW(ModelStreamerTransferEngine{Config()});
+    }
   }
   EXPECT_EQ(starts, 0);
 }
 
 TEST_F(ModelStreamerTransferEngineTest, RejectsConflictingS3SettingsAndInvalidTimeouts)
 {
-  options_.connection.use_virtual_addressing = true;
-  EXPECT_THROW(ModelStreamerTransferEngine{Config()}, std::invalid_argument);
-  options_.connection.use_virtual_addressing = false;
-  for (const auto* value : {"", "true", "invalid"}) {
-    ScopedEnvironment invalid_addressing("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", value);
-    EXPECT_THROW(ModelStreamerTransferEngine{Config()}, std::invalid_argument);
-  }
   options_.connection.ca_file = "/test-only/ca.pem";
   EXPECT_THROW(ModelStreamerTransferEngine{Config()}, std::invalid_argument);
   ScopedEnvironment matching_ca("AWS_CA_BUNDLE", "/test-only/ca.pem");
@@ -690,4 +718,21 @@ TEST_F(ModelStreamerTransferEngineTest, CancelledRestoreDrainsBeforeEngineReplac
   EXPECT_EQ(starts, 2U);
   std::ifstream(root_.path() / "recovered/data").get(byte);
   EXPECT_EQ(byte, 'a');
+}
+
+TEST_F(ModelStreamerTransferEngineTest, PassesTheAddressingModeOfTheStore)
+{
+  fail_first_session = false;
+  fake_s3_root = root_.path() / "store";
+  fs::create_directory(fake_s3_root);
+  std::ofstream(fake_s3_root / "data") << "addressed";
+  for (const bool use_virtual_addressing : {false, true}) {
+    options_.connection.use_virtual_addressing = use_virtual_addressing;
+    ModelStreamerTransferEngine engine(Config());
+    const auto destination = root_.path() / (use_virtual_addressing ? "virtual" : "path");
+    EXPECT_NO_THROW(engine.StageRestore(Prepared(), destination));
+    std::ifstream restored(destination / "data");
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(restored), std::istreambuf_iterator<char>()), "addressed");
+    EXPECT_EQ(configured.at("use_virtual_addressing"), use_virtual_addressing ? "1" : "0");
+  }
 }

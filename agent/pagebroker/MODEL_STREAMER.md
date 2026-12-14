@@ -59,7 +59,7 @@ Native variable names below omit the common `RUNAI_STREAMER_` prefix.
 | JSON field | Native setting | Accepted values |
 | --- | --- | --- |
 | `restoreBatchBytes` | PageBroker batch/admission budget; no native variable | Positive unsigned 64-bit integer in bytes; default 10000000000 (10 GB) |
-| `restorePreparationSlots` | PageBroker preparation capacity; no native variable | Integer, 1–20; default 3, per restore |
+| `restorePreparationSlots` | PageBroker preparation capacity; no native variable | Integer, 1–20; default 3 |
 | `restorePreallocate` | PageBroker staging-file reservation; no native variable | JSON boolean; default `true` |
 | `readChunkBytes` | `CHUNK_BYTESIZE` | Integer, 2 MiB–1 GiB; native S3 reads floor it to 5 MiB |
 | `processGroupSize` | `PROCESS_GROUP_SIZE` | Positive unsigned 32-bit integer |
@@ -109,9 +109,19 @@ Reader tuning does not change SDK upload limits.
 `restoreBatchBytes` controls the target download batch size (default: 10 GB).
 Files larger than this value are downloaded whole.
 
-`restorePreparationSlots` controls how many batches each restore can prepare
-ahead, including the active batch (default: 3). Higher values may improve
+`restorePreparationSlots` limits how many batches PageBroker can prepare
+or download across all restores (default 3). Higher values may improve
 throughput but can increase memory use and contention.
+
+Neither limit is per restore:
+
+- Each S3 connection downloads at most `restoreBatchBytes` at once. Restores
+  of the same connection share this amount. Raise it to download more in
+  parallel.
+- PageBroker holds at most `restorePreparationSlots` batches at once,
+  prepared or being downloaded, whatever the number of restores and S3
+  stores. A restore that finds no free slot waits for a batch to finish. A
+  file larger than a batch is one batch.
 
 `restorePreallocate` controls how a restore creates each staging file. With
 `true` (default), PageBroker reserves the whole file with `posix_fallocate`
