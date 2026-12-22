@@ -370,6 +370,9 @@ adds them here.
 
 ### Added
 
+- [Compare a snapshot with an updated image](docs/operate/configure-storage.md#compare-a-snapshot-with-an-updated-image)
+  offline with `snapshot-image-diff`. It lists changed paths used by CRIU
+  and by the worker during startup. Restore eligibility stays unchanged.
 - Refresh environment: before it restores into a container, the node agent
   writes the container's environment to `refresh-environment` in the control
   directory, readable only by the user the container's process starts as. A

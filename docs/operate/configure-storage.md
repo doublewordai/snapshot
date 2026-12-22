@@ -1121,6 +1121,42 @@ writer of one snapshot writes the same content, so the content never changes.
 For what the store must support, see
 [Prerequisites](../get-started/prerequisites.md#cleanup-markers-in-a-snapshot-store).
 
+## Compare a Snapshot with an Updated Image
+
+Run `snapshot-image-diff` from the repository root against a completed local
+copy of one container's snapshot. Point `-snapshot` at the directory with
+`manifest.yaml` and the CRIU images. Both Linux platform manifests, their
+configs and all layer blobs must be available under `blobs/sha256` in the
+local OCI store. Use `-target-store` if the updated image is in another store.
+
+```bash
+go run ./agent/cmd/snapshot-image-diff \
+  -snapshot "$snapshot_dir" -store "$oci_store" \
+  -source "$source_manifest_digest" -target "$target_manifest_digest" \
+  -profile "$first_profile" -profile "$second_profile"
+```
+
+Supply full `sha256:` platform manifest digests. The source must match the
+snapshot's image ID by manifest, config or an unambiguous platform entry in
+a locally available image index. Each optional `-profile` takes a raw JSON
+file from `worker_prefetch.py profile` for that source and workload. A prefetch
+plan omits paths. The command uses every path seen in any supplied run.
+
+Read `recommendation` in the JSON report. Exit status zero means the
+comparison finished. A missing or inconsistent input returns an error.
+
+| Recommendation | What the command found |
+| --- | --- |
+| `recapture` | The platform or image configuration changed, or a changed path is a dependency of CRIU or startup. |
+| `review` | Only unobserved paths changed, a path could not be resolved, or startup or CRIU evidence is missing. |
+| `reuse-candidate` | Both sources of evidence are present, all paths resolved, and the merged image filesystems, platform and runtime configuration match. |
+
+`changedCRIU` and `changedStartup` can count the same path. The comparison
+includes parent directories and symlinks. The command cannot establish which
+files a different startup would use, validate mounted data, or distinguish
+all files supplied by the writable overlay. It never authorizes a restore or
+changes the agent's compatibility checks.
+
 ## Diagnose Slow GPU Restores
 
 Use [Troubleshoot Slow Restores](../troubleshooting/slow-restores.md) to interpret phase times,
