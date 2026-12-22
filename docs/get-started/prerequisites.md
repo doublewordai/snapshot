@@ -34,6 +34,7 @@ only the baseline.
 | Feature | Requirement | Details |
 | --- | --- | --- |
 | Agent upgrades during capture | Kubernetes 1.33 or newer | [Upgrade Snapshot](../operate/upgrade.md#upgrade-snapshot) |
+| Optional image access profiles | Isolated worker, local OCI blobs, and inotify access to the container root | [Compare a Snapshot with an Updated Image](../operate/image-profiles.md) |
 | GPU CustomStorage | CUDA driver API 13.4 or newer (user-mode driver `libcuda.so` 615 or newer) | [GPU CustomStorage](#gpu-customstorage) |
 | Multi-GPU workloads | Same as GPU CustomStorage | [Multi-GPU Workloads](#multi-gpu-workloads) |
 | Restore proxy | containerd 2.2 or newer, with NRI v0.10 or newer enabled | [Restore Proxy](#restore-proxy) |

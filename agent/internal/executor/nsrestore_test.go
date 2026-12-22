@@ -13,6 +13,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/testr"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 )
@@ -47,7 +48,7 @@ func stubCRIURestore(t *testing.T, selinux *fakeSELinux, runCRIU func(preRestore
 	t.Cleanup(func() { exposeLSMForRestoreFunc, executeCRIURestoreFunc = originalExpose, originalRestore })
 	exposeLSMForRestoreFunc = selinux.expose
 	executeCRIURestoreFunc = func(_ *criurpc.CriuOpts, _ *types.CheckpointManifest, _, _ string, _ bool,
-		preRestore func() error, _ logr.Logger) (int32, func() error, criu.RestoreReport, error) {
+		preRestore func() error, _ *accessprofile.Boundary, _ logr.Logger) (int32, func() error, criu.RestoreReport, error) {
 		pid, err := runCRIU(preRestore)
 		return pid, func() error { return nil }, criu.RestoreReport{}, err
 	}

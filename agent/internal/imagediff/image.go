@@ -4,6 +4,7 @@
 package imagediff
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,6 +58,10 @@ func readJSON(store string, d digest.Digest, size int64, dest any) error {
 }
 
 func readImage(store string, manifest digest.Digest) (*image, error) {
+	return readImageContext(context.Background(), store, manifest)
+}
+
+func readImageContext(ctx context.Context, store string, manifest digest.Digest) (*image, error) {
 	img := &image{files: newFilesystem()}
 	if err := readJSON(store, manifest, -1, &img.manifest); err != nil {
 		return nil, err
@@ -73,7 +78,13 @@ func readImage(store string, manifest digest.Digest) (*image, error) {
 		return nil, fmt.Errorf("expected a Linux platform and one diff ID per layer")
 	}
 	for i, layer := range m.Layers {
-		if err := img.applyLayer(store, layer, root.DiffIDs[i], i); err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := img.applyLayer(ctx, store, layer, root.DiffIDs[i], i); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, fmt.Errorf("layer %d (%s): %w", i, layer.Digest, err)
 		}
 	}
@@ -118,7 +129,7 @@ func (img *image) checkSource(store string, source digest.Digest, imageID, arch 
 	return fmt.Errorf("snapshot image ID %s does not match source %s", id, source)
 }
 
-func (img *image) applyLayer(store string, desc ocispec.Descriptor, diffID digest.Digest, index int) error {
+func (img *image) applyLayer(ctx context.Context, store string, desc ocispec.Descriptor, diffID digest.Digest, index int) error {
 	name, err := blobPath(store, desc.Digest)
 	if err != nil {
 		return err
@@ -128,6 +139,8 @@ func (img *image) applyLayer(store string, desc ocispec.Descriptor, diffID diges
 		return err
 	}
 	defer file.Close()
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
 	info, err := file.Stat()
 	if err != nil {
 		return err

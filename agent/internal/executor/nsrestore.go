@@ -15,6 +15,7 @@ import (
 	criurpc "github.com/checkpoint-restore/go-criu/v8/rpc"
 	"github.com/go-logr/logr"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/pagebroker"
@@ -368,7 +369,9 @@ func runCRIURestore(
 			log.Error(err, "failed to remove the LSM mounts for CRIU")
 		}
 	}()
-	pid, cleanup, report, err := executeCRIURestoreFunc(criuOpts, m, opts.CheckpointPath, opts.BundleDir, !opts.PrivateNetworkNamespace, hideLSM, log)
+	profile := accessprofile.Open("/", accessprofile.PostRestore, m, log)
+	pid, cleanup, report, err := executeCRIURestoreFunc(criuOpts, m, opts.CheckpointPath, opts.BundleDir, !opts.PrivateNetworkNamespace, hideLSM, profile, log)
+	profile.Finish(err == nil)
 	if err != nil {
 		return 0, nil, criu.RestoreReport{}, failStep(StepRestoreCRIU, err)
 	}
