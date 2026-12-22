@@ -132,6 +132,10 @@ spec:
                   fieldPath: spec.nodeName
             - name: SNAPSHOT_LOG_LEVEL
               value: {{ .Values.daemonset.snapshotLogLevel | quote }}
+            {{- if .Values.daemonset.profileImageAccesses }}
+            - name: SNAPSHOT_PROFILE_IMAGE_ACCESSES
+              value: "1"
+            {{- end }}
             {{- with .Values.daemonset.nriHostNamespace }}
             - name: SNAPSHOT_NRI_HOST_NAMESPACE
               value: {{ . | quote }}

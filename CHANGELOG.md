@@ -38,7 +38,9 @@ commit-level history for each release is on its
   with `snapshot-image-diff`. The optional `snapshot-image-profile` observer
   separates accesses before capture and after restore. Legacy startup
   profiles still identify dependencies but cannot prove phase coverage.
-  Profiling defaults to off. Restore eligibility stays unchanged.
+  Set `daemonset.profileImageAccesses` to enable the agent signals for an
+  external observer. Profiling defaults to off. Restore eligibility stays
+  unchanged.
 - Refresh environment: before it restores into a container, the node agent
   writes the container's environment to `refresh-environment` in the control
   directory, readable only by the user the container's process starts as. A
