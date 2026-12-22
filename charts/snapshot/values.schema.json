@@ -25,6 +25,9 @@
     "daemonset": {
       "type": "object",
       "properties": {
+        "profileImageAccesses": {
+          "type": "boolean"
+        },
         "terminationGracePeriodSeconds": {
           "type": ["integer", "null"],
           "minimum": 0
