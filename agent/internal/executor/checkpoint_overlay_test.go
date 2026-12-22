@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -27,8 +28,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
+	"github.com/ai-dynamo/snapshot/api/podcontract"
 )
 
 const (
@@ -63,6 +66,9 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 		{"unreadable image", true, StepCaptureOverlay, []string{"files.img"}},
 		{"dump fails after unreadable image", true, StepDumpCRIU, []string{"CRIU dump failed", "files.img"}},
 		{"terminating", false, "", nil},
+		{"profile terminating", false, "", nil},
+		{"profile serving", true, "", nil},
+		{"profile overlay failure", false, StepCaptureOverlay, []string{"files.img"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -72,15 +78,29 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 			require.NoError(t, os.Mkdir("images", 0o700))
 			opts := &criurpc.CriuOpts{LeaveRunning: proto.Bool(tc.leaveRunning)}
 			data := &types.CheckpointManifest{Artifact: types.ArtifactManifest{ContentUID: "uid", ContainerName: "main"}}
+			profiling := strings.HasPrefix(tc.name, "profile ")
+			profileDir := filepath.Join("root", podcontract.SnapshotControlMountPath, accessprofile.Directory(accessprofile.PreCheckpoint))
+			var profile *accessprofile.Boundary
+			if profiling {
+				t.Setenv(accessprofile.EnabledEnv, "1")
+				require.NoError(t, os.MkdirAll(profileDir, 0o700))
+				t.Setenv("OVERLAY_TEST_BOUNDARY", filepath.Join(profileDir, accessprofile.BoundaryPrefix+accessprofile.SnapshotID(data)))
+				profile = accessprofile.Open("root", accessprofile.PreCheckpoint, data, logr.Discard())
+				require.NotNil(t, profile)
+				defer profile.Finish(false)
+			}
 			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker}, data,
-				&types.CheckpointContainerSnapshot{UpperDir: "upper"}, "images", "", logr.Discard(), nil, 0, nil, nil)
+				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", "", logr.Discard(), profile, nil, 0, nil, nil)
+			if profiling {
+				require.NoFileExists(t, filepath.Join(profileDir, accessprofile.Success), "still awaiting publication")
+			}
 			if tc.wantStep != "" {
 				require.Error(t, err)
 				require.Equal(t, tc.wantStep, StepOf(err))
 				for _, want := range tc.wantErrs {
 					require.ErrorContains(t, err, want)
 				}
-				if tc.name != "missing notification" {
+				if tc.leaveRunning && tc.name != "missing notification" {
 					require.FileExists(t, "upper/resumed")
 				}
 				require.NoFileExists(t, "images/rootfs-diff.tar")
@@ -122,18 +142,25 @@ func serveOverlayDump(t *testing.T) {
 	}
 	req := read()
 	require.Equal(t, criurpc.CriuReqType_DUMP, req.GetType())
-	if !req.Opts.GetLeaveRunning() {
+	boundary := os.Getenv("OVERLAY_TEST_BOUNDARY")
+	if boundary != "" {
+		require.True(t, req.Opts.GetNotifyScripts())
+		require.NoFileExists(t, boundary)
+	} else if !req.Opts.GetLeaveRunning() {
 		require.False(t, req.Opts.GetNotifyScripts())
 	}
 	writeOverlayTestDump(t, "images", newOverlayTestRegFile(1, "/original", overlayTestRootMount))
 	scenario := os.Getenv("OVERLAY_TEST_CASE")
-	if scenario == "unreadable image" || scenario == "dump fails after unreadable image" {
+	if scenario == "unreadable image" || scenario == "dump fails after unreadable image" || scenario == "profile overlay failure" {
 		require.NoError(t, os.Remove("images/files.img"))
 	}
 	if req.Opts.GetNotifyScripts() && scenario != "missing notification" {
 		send(&criurpc.CriuResp{Type: criurpc.CriuReqType_NOTIFY.Enum(), Success: proto.Bool(true),
 			Notify: &criurpc.CriuNotify{Script: proto.String("post-dump")}})
 		require.True(t, read().GetNotifySuccess())
+		if boundary != "" {
+			require.FileExists(t, boundary, "profile window must close before the source resumes")
+		}
 	}
 	if req.Opts.GetLeaveRunning() {
 		require.NoError(t, os.Rename("upper/original", "upper/resumed"))

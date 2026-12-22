@@ -777,6 +777,11 @@ or a filesystem cleanup error can defer removal until a later sweep. Legacy
 path-addressed requests are unchanged, and content without a store binding
 keeps using them.
 
+## Compare a Snapshot with an Updated Image
+
+See [Compare a Snapshot with an Updated Image](image-profiles.md) to find
+changed files used before capture, by CRIU, or after restore.
+
 ## Diagnose Slow GPU Restores
 
 Use [Troubleshoot Slow Restores](../troubleshooting/slow-restores.md) to interpret phase times,

@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
@@ -360,7 +361,15 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		}
 		criuOpts.LeaveRunning = proto.Bool(true)
 	}
-	captureTimings, err := captureCheckpointFunc(ctx, criuOpts, &cfg.CRIU, data, state, tmpDir, cudaJobFile, log, gpu, req.DumpRetriesRemaining, req.DumpWorthRepeating, req.OnDumpRepeat)
+	// A successful dump can still lose its overlay or fail publication.
+	// Keep the original control directory open until the broker commits.
+	// A repeat cannot use a window that ended at an earlier post-dump.
+	profile := accessprofile.Open(state.RootFS, accessprofile.PreCheckpoint, data, log)
+	var firstDumpPublished bool
+	if profile != nil {
+		defer func() { profile.Finish(firstDumpPublished) }()
+	}
+	captureTimings, err := captureCheckpointFunc(ctx, criuOpts, &cfg.CRIU, data, state, tmpDir, cudaJobFile, log, profile, gpu, req.DumpRetriesRemaining, req.DumpWorthRepeating, req.OnDumpRepeat)
 	if sourceDir != nil {
 		// Even a failed dump may have locked CUDA. Release the workload only
 		// after checking that both the GPU processes and Linux tasks can run.
@@ -418,6 +427,7 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		return nil, failStep(StepCommitCheckpoint, err)
 	}
 	committed = true
+	firstDumpPublished = captureTimings.DumpRetries == 0
 	switchDuration := time.Since(switchStart)
 
 	if captureTimings.DumpRetries == 0 && captureTimings.PagesMeasured {
@@ -814,7 +824,7 @@ func withDumpDirectory(err error, dir string) error {
 // against a live process tree, which a unit test cannot satisfy.
 var captureCheckpointFunc = captureCheckpoint
 
-func captureCheckpoint(ctx context.Context, criuOpts *criurpc.CriuOpts, criuSettings *types.CRIUSettings, data *types.CheckpointManifest, state *types.CheckpointContainerSnapshot, checkpointDir, cudaJobFile string, log logr.Logger, gpu *pagebroker.CustomStorageExecution, retriesRemaining int, worthRepeating func(error) (bool, string), onRepeat func(int, error)) (*checkpointPhaseTimings, error) {
+func captureCheckpoint(ctx context.Context, criuOpts *criurpc.CriuOpts, criuSettings *types.CRIUSettings, data *types.CheckpointManifest, state *types.CheckpointContainerSnapshot, checkpointDir, cudaJobFile string, log logr.Logger, profile *accessprofile.Boundary, gpu *pagebroker.CustomStorageExecution, retriesRemaining int, worthRepeating func(error) (bool, string), onRepeat func(int, error)) (*checkpointPhaseTimings, error) {
 	timings := &checkpointPhaseTimings{}
 
 	// GPU capture must finish before CRIU and filesystem capture.
@@ -837,7 +847,7 @@ func captureCheckpoint(ctx context.Context, criuOpts *criurpc.CriuOpts, criuSett
 	}
 
 	for attempt := 0; ; attempt++ {
-		err := withDumpDirectory(dumpCheckpointFunc(ctx, criuOpts, criuSettings, data, state, checkpointDir, timings, log), checkpointDir)
+		err := withDumpDirectory(dumpCheckpointFunc(ctx, criuOpts, criuSettings, data, state, checkpointDir, timings, log, profile), checkpointDir)
 		if err == nil {
 			return timings, nil
 		}
@@ -876,6 +886,7 @@ func captureCheckpoint(ctx context.Context, criuOpts *criurpc.CriuOpts, criuSett
 		// Counted as the repeat's dump starts, so a capture cancelled in the backoff
 		// does not spend a retry it never took.
 		timings.DumpRetries++
+		profile = nil // A retry cannot supply the original observation window.
 		log.Info("Repeating the dump against the suspended workload", "attempt", timings.DumpRetries, "error", err.Error())
 		if onRepeat != nil {
 			onRepeat(timings.DumpRetries, err)
@@ -931,6 +942,7 @@ func dumpCheckpoint(
 	checkpointDir string,
 	timings *checkpointPhaseTimings,
 	log logr.Logger,
+	profile *accessprofile.Boundary,
 ) error {
 	readOverlay := func() error {
 		start := time.Now()
@@ -946,7 +958,7 @@ func dumpCheckpoint(
 	if criuOpts.GetLeaveRunning() && state.UpperDir != "" {
 		postDump = func() { overlayErr = readOverlay() }
 	}
-	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log, postDump)
+	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log, postDump, profile)
 	if err != nil {
 		// CRIU can still fail after a failed overlay read. The dump is the
 		// step that failed; the overlay error stays in the message.

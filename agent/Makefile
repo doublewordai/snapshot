@@ -6,7 +6,7 @@ include $(REPO_HACK_DIR)/tools.mk
 
 .DEFAULT_GOAL := build
 
-.PHONY: build go-build cuinterpose-build cuinterpose-test cuda-checkpoint-helper test test-go test-pagebroker tidy lint fmt pagebroker-generate pagebroker-check-generated \
+.PHONY: build go-build image-profile-tools cuinterpose-build cuinterpose-test cuda-checkpoint-helper test test-go test-pagebroker tidy lint fmt pagebroker-generate pagebroker-check-generated \
         bpf-generate bpf-check-generated
 
 PROTOC_GEN_GO := $(TOOLS_BIN_DIR)/protoc-gen-go
@@ -15,6 +15,9 @@ GOARCH ?= amd64
 
 # Native artifacts have their own build and CI gate so Go-only work needs no Docker.
 build: go-build
+
+image-profile-tools:
+	go build -o bin/ ./cmd/snapshot-image-profile ./cmd/snapshot-image-diff
 
 cuinterpose-build:
 	$(MAKE) -C cmd/cuinterpose build
