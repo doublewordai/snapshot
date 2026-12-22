@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
@@ -165,7 +166,7 @@ func stubDump(t *testing.T, steps chan<- string, err error) *criurpc.CriuNetwork
 	t.Cleanup(func() { dumpCheckpointFunc = original })
 	lock := new(criurpc.CriuNetworkLockMethod)
 	dumpCheckpointFunc = func(_ context.Context, criuOpts *criurpc.CriuOpts, _ *types.CRIUSettings, _ *types.CheckpointManifest,
-		_ *types.CheckpointContainerSnapshot, _ string, _ *checkpointPhaseTimings, _ logr.Logger,
+		_ *types.CheckpointContainerSnapshot, _ string, _ *checkpointPhaseTimings, _ logr.Logger, _ *accessprofile.Boundary,
 	) error {
 		*lock = criuOpts.GetNetworkLock()
 		steps <- "dump"

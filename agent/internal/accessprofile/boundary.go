@@ -16,6 +16,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"golang.org/x/sys/unix"
 
+	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/api/compat"
 	"github.com/ai-dynamo/snapshot/api/podcontract"
@@ -150,6 +151,27 @@ func Verify(root string) error {
 		return fmt.Errorf("open post-restore observer: %w", err)
 	}
 	defer dir.Close()
+	// A premature marker would end the observer's run. Leave the window
+	// open so a caller can retry after the restored worker is ready.
+	success, err := snapshotruntime.ReadSentinelInDir(dir, Success)
+	if err != nil {
+		return err
+	}
+	if success == nil {
+		return errors.New("CRIU restore has not succeeded")
+	}
+	status, err := OpenStatus(root)
+	if err != nil {
+		return err
+	}
+	defer status.Close()
+	data, err := snapshotruntime.ReadSentinelInDir(status, podcontract.RestoreCompleteFile)
+	if err != nil {
+		return err
+	}
+	if _, err := podcontract.ParseRestoreComplete(data); err != nil {
+		return fmt.Errorf("cannot verify restore: %w", err)
+	}
 	return createMarker(dir, Verified)
 }
 

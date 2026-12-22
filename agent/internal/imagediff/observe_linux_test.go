@@ -76,9 +76,13 @@ func TestObserveAndCompare(t *testing.T) {
 		read("extra")
 		b.Mark()
 		read("lib/app.so")
+		require.ErrorContains(t, accessprofile.Verify(opts.Root), "CRIU restore has not succeeded")
 		b.Finish(true)
+		require.Error(t, accessprofile.Verify(opts.Root), "verification must wait for the agent")
+		touch(t, filepath.Join(status, podcontract.RestoreCompleteFile))
+		require.Error(t, accessprofile.Verify(opts.Root), "a malformed completion file must not close the window")
 		tmp := filepath.Join(status, ".complete")
-		touch(t, tmp)
+		require.NoError(t, os.WriteFile(tmp, podcontract.FormatRestoreComplete(podcontract.RestoreComplete{PID: 42}), 0o600))
 		require.NoError(t, os.Rename(tmp, filepath.Join(status, podcontract.RestoreCompleteFile)))
 		read("post.py")
 		require.NoError(t, accessprofile.Verify(opts.Root))
@@ -127,8 +131,16 @@ func TestFailedObservation(t *testing.T) {
 		act     func(t *testing.T, opts ObserveOptions, b *accessprofile.Boundary)
 		message string
 	}{
-		{"failed after boundary", func(t *testing.T, opts ObserveOptions, b *accessprofile.Boundary) { b.Mark(); b.Finish(false) }, "CRIU attempt failed"},
+		{"failed after boundary", func(t *testing.T, opts ObserveOptions, b *accessprofile.Boundary) { b.Mark(); b.Finish(false) }, "attempt failed"},
 		{"no boundary", func(t *testing.T, opts ObserveOptions, b *accessprofile.Boundary) { b.Finish(true) }, "missing"},
+		{"cold start", func(t *testing.T, opts ObserveOptions, b *accessprofile.Boundary) {
+			status := filepath.Join(opts.Root, podcontract.StatusDirPath)
+			tmp := filepath.Join(status, ".cold")
+			touch(t, tmp)
+			require.NoError(t, os.Rename(tmp, filepath.Join(status, podcontract.ColdStartFile)))
+			require.NoError(t, os.Remove(filepath.Join(status, podcontract.ColdStartFile)))
+			b.Finish(false)
+		}, "cold start"},
 		{"early verification", func(t *testing.T, opts ObserveOptions, b *accessprofile.Boundary) {
 			b.Mark()
 			b.Finish(true)

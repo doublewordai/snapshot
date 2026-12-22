@@ -423,20 +423,20 @@ func TestReadPodControlSentinel(t *testing.T) {
 	defer dir.Close()
 	const name = "restore-complete"
 	file := filepath.Join(dir.Name(), name)
-	if got, err := readSentinelInDir(dir, name); err != nil || got != nil {
+	if got, err := ReadSentinelInDir(dir, name); err != nil || got != nil {
 		t.Fatalf("missing sentinel = %q, %v", got, err)
 	}
 	const contents = "pid=42\nattempt=group\n"
 	if err := os.WriteFile(file, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readSentinelInDir(dir, name); err != nil || string(got) != contents {
+	if got, err := ReadSentinelInDir(dir, name); err != nil || string(got) != contents {
 		t.Fatalf("sentinel = %q, %v, want %q", got, err, contents)
 	}
 	if err := os.WriteFile(file, []byte(strings.Repeat("x", 4097)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSentinelInDir(dir, name); err == nil {
+	if _, err := ReadSentinelInDir(dir, name); err == nil {
 		t.Fatal("read an oversized sentinel")
 	}
 	if err := os.WriteFile(file+".old", []byte(contents), 0o600); err != nil {
@@ -448,7 +448,7 @@ func TestReadPodControlSentinel(t *testing.T) {
 	if err := os.Symlink(file+".old", file); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSentinelInDir(dir, name); err == nil {
+	if _, err := ReadSentinelInDir(dir, name); err == nil {
 		t.Fatal("followed a symbolic link")
 	}
 }

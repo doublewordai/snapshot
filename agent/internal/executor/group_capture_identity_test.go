@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
@@ -137,7 +138,7 @@ func TestGroupCheckpointRechecksTheSource(t *testing.T) {
 				orig := dumpCheckpointFunc
 				t.Cleanup(func() { dumpCheckpointFunc = orig })
 				dumpCheckpointFunc = func(context.Context, *criurpc.CriuOpts, *types.CRIUSettings, *types.CheckpointManifest,
-					*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger,
+					*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger, *accessprofile.Boundary,
 				) error {
 					t.Error("the CRIU dump started")
 					return errors.New("unexpected dump")
@@ -241,7 +242,7 @@ func TestGroupCheckpointRequiresCUDAProcessesThroughPublication(t *testing.T) {
 			originalDump := dumpCheckpointFunc
 			t.Cleanup(func() { dumpCheckpointFunc = originalDump })
 			dumpCheckpointFunc = func(_ context.Context, _ *criurpc.CriuOpts, _ *types.CRIUSettings, _ *types.CheckpointManifest,
-				_ *types.CheckpointContainerSnapshot, dir string, _ *checkpointPhaseTimings, _ logr.Logger,
+				_ *types.CheckpointContainerSnapshot, dir string, _ *checkpointPhaseTimings, _ logr.Logger, _ *accessprofile.Boundary,
 			) error {
 				dumped = true
 				root := &pstree.PstreeEntry{Pid: proto.Uint32(1), Ppid: proto.Uint32(0), Pgid: proto.Uint32(1), Sid: proto.Uint32(1)}

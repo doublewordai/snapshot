@@ -126,5 +126,5 @@ func ReadRestoreComplete(hostPID int, legacy bool) ([]byte, error) {
 		return nil, err
 	}
 	defer dir.Close()
-	return readSentinelInDir(dir, podcontract.RestoreCompleteFile)
+	return ReadSentinelInDir(dir, podcontract.RestoreCompleteFile)
 }

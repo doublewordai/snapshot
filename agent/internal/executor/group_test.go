@@ -36,6 +36,7 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
@@ -466,7 +467,7 @@ func TestGroupCheckpointWhoseCuInterposePreparationFailsDumpsAndResumesNoMember(
 			originalDump := dumpCheckpointFunc
 			t.Cleanup(func() { dumpCheckpointFunc = originalDump })
 			dumpCheckpointFunc = func(context.Context, *criurpc.CriuOpts, *types.CRIUSettings, *types.CheckpointManifest,
-				*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger,
+				*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger, *accessprofile.Boundary,
 			) error {
 				steps <- "dump"
 				return nil
@@ -919,7 +920,7 @@ func TestGroupCheckpointDumpsOnlyOnceEveryMemberArrivesAtNetFreeze(t *testing.T)
 			originalDump := dumpCheckpointFunc
 			t.Cleanup(func() { dumpCheckpointFunc = originalDump })
 			dumpCheckpointFunc = func(context.Context, *criurpc.CriuOpts, *types.CRIUSettings, *types.CheckpointManifest,
-				*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger,
+				*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger, *accessprofile.Boundary,
 			) error {
 				steps <- "dump"
 				return nil
@@ -976,7 +977,7 @@ func TestGroupCheckpointDoesNotRepeatAFailedDump(t *testing.T) {
 	originalDump := dumpCheckpointFunc
 	t.Cleanup(func() { dumpCheckpointFunc = originalDump })
 	dumpCheckpointFunc = func(context.Context, *criurpc.CriuOpts, *types.CRIUSettings, *types.CheckpointManifest,
-		*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger,
+		*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger, *accessprofile.Boundary,
 	) error {
 		steps <- "dump"
 		return errors.New("the dump failed")
@@ -1034,7 +1035,7 @@ func TestGroupCheckpointThatDumpsPastTheDeadlineReleasesTheDump(t *testing.T) {
 	originalDump := dumpCheckpointFunc
 	t.Cleanup(func() { dumpCheckpointFunc = originalDump })
 	dumpCheckpointFunc = func(context.Context, *criurpc.CriuOpts, *types.CRIUSettings, *types.CheckpointManifest,
-		*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger,
+		*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger, *accessprofile.Boundary,
 	) error {
 		// CRIU takes no context, so the dump goes on past the deadline.
 		<-ctx.Done()
@@ -1070,7 +1071,7 @@ func TestGroupCheckpointThatEndsAsNetFreezeReleasesNeverDumps(t *testing.T) {
 	t.Cleanup(func() { dumpCheckpointFunc = originalDump })
 	dumped := false
 	dumpCheckpointFunc = func(context.Context, *criurpc.CriuOpts, *types.CRIUSettings, *types.CheckpointManifest,
-		*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger,
+		*types.CheckpointContainerSnapshot, string, *checkpointPhaseTimings, logr.Logger, *accessprofile.Boundary,
 	) error {
 		dumped = true
 		return nil
@@ -1727,7 +1728,7 @@ func stubCapture(t *testing.T, capture func(*types.CheckpointManifest) (*checkpo
 	original := captureCheckpointFunc
 	t.Cleanup(func() { captureCheckpointFunc = original })
 	captureCheckpointFunc = func(_ context.Context, _ *criurpc.CriuOpts, _ *types.CRIUSettings, data *types.CheckpointManifest,
-		_ *types.CheckpointContainerSnapshot, _, _ string, _ logr.Logger, _ *pagebroker.CustomStorageExecution,
+		_ *types.CheckpointContainerSnapshot, _, _ string, _ logr.Logger, _ *accessprofile.Boundary, _ *pagebroker.CustomStorageExecution,
 		_ CheckpointRequest, _ func() error,
 	) (*checkpointPhaseTimings, error) {
 		return capture(data)

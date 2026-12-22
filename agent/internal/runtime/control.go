@@ -264,10 +264,11 @@ func (v PodControlVolumes) Read(podUID, containerName, name string) ([]byte, err
 		return nil, err
 	}
 	defer dir.Close()
-	return readSentinelInDir(dir, name)
+	return ReadSentinelInDir(dir, name)
 }
 
-func readSentinelInDir(dir *os.File, name string) ([]byte, error) {
+// ReadSentinelInDir reads a bounded regular file from a pinned directory.
+func ReadSentinelInDir(dir *os.File, name string) ([]byte, error) {
 	if name == "" || name != filepath.Base(name) || name == ".." {
 		return nil, fmt.Errorf("invalid control sentinel name %q", name)
 	}
