@@ -321,6 +321,10 @@ daemonset:
   # Agent and nsrestore log level (trace, debug, info, warn, error)
   snapshotLogLevel: info
 
+  # Signal an external snapshot-image-profile observer during isolated tests.
+  # The observer must be armed before the worker starts.
+  profileImageAccesses: false
+
   # Limits the restore proxy to Pods in this host namespace on the node, and
   # leaves other restore Pods alone. Set it when other clusters share the
   # nodes, such as vCluster tenants: in a vCluster, set it to the vCluster's

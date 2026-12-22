@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+suite: image access profiling
+templates:
+  - templates/daemonset.yaml
+tests:
+  - it: leaves profiling disabled by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "agent")].env
+          content:
+            name: SNAPSHOT_PROFILE_IMAGE_ACCESSES
+          any: true
+
+  - it: enables profiling only in the node agent with a native PageBroker sidecar
+    capabilities:
+      majorVersion: 1
+      minorVersion: 33
+    set:
+      daemonset.profileImageAccesses: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "agent")].env
+          content:
+            name: SNAPSHOT_PROFILE_IMAGE_ACCESSES
+            value: "1"
+      - notContains:
+          path: spec.template.spec.initContainers[?(@.name == "pagebroker")].env
+          content:
+            name: SNAPSHOT_PROFILE_IMAGE_ACCESSES
+          any: true
+
+  - it: enables profiling only in the node agent with PageBroker as a regular container
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+    set:
+      daemonset.profileImageAccesses: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "agent")].env
+          content:
+            name: SNAPSHOT_PROFILE_IMAGE_ACCESSES
+            value: "1"
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "pagebroker")].env
+          content:
+            name: SNAPSHOT_PROFILE_IMAGE_ACCESSES
+          any: true

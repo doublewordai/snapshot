@@ -144,6 +144,7 @@ payload checksums.
 | Value                          | Default                                 | Description                                                                                                                               |
 |--------------------------------|-----------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
 | `daemonset.snapshotLogLevel`   | `info`                                  | Agent log level (`trace`/`debug`/`info`/`warn`/`error`).                                                                                  |
+| `daemonset.profileImageAccesses` | `false` | Enable checkpoint and restore signals for an external [image access observer](../operate/image-profiles.md#enable-the-boundaries). |
 | `daemonset.resources` | 2 CPU / 1Gi request, 4 CPU / 64Gi limit | Agent resource requests and limits. The memory limit also bounds the largest CRIU image, which CRIU writes into PageBroker staging. A GPU CustomStorage checkpoint writes directly to the PVC instead and is not bound by this. |
 | `pageBroker.staging.sizeLimit` | `56Gi` | Cap on the memory-backed staging volume shared by the agent and PageBroker, used for a checkpoint (except GPU CustomStorage) and a staged restore. |
 | `daemonset.nodeSelector`       | `nvidia.com/gpu.present: "true"`        | Node selector for the agent and coordinator Pods. |

@@ -59,10 +59,16 @@ signals readiness. Allow time for that step.
 
 ### Enable the Boundaries
 
-Use the matching agent and `nsrestore` from this checkout for the isolated
-test. Set `SNAPSHOT_PROFILE_IMAGE_ACCESSES=1` in the node agent's environment.
-The agent passes its environment to `nsrestore`. The default is off.
-The Helm chart does not start an observer or set this variable.
+Use a matching agent and `nsrestore` from this checkout. For an isolated
+test installation, set `daemonset.profileImageAccesses` to `true` in the
+[Helm values](../reference/helm-values.md#agent-daemonset-and-access).
+This sets `SNAPSHOT_PROFILE_IMAGE_ACCESSES=1` on the node agent. The agent
+passes its environment to `nsrestore`. If you run the agent without Helm,
+set the same environment variable directly.
+
+The default is off. The setting applies to every agent in the installation.
+An agent sends signals only to an armed observer. Start the observer
+separately for each test.
 
 Use a test harness that controls when the worker and restore start. The
 harness must make each root available before releasing that container.
@@ -242,7 +248,8 @@ The following conditions require action.
 
 The observer removes its protocol files on normal exit. After a crash,
 discard the isolated control volume. Never remove an active worker's
-control files. Remove the environment setting to disable the hooks.
+control files. Set `daemonset.profileImageAccesses` to `false` or remove
+the environment setting to disable the hooks.
 Profiles outside the worker remain under your retention policy.
 
 ## Coverage Limits
