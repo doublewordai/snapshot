@@ -49,7 +49,8 @@ that CRIU captures. The observer needs access to the following inputs.
 | `source_root` and `restore_root` | Dedicated merged root of each container, with its own Snapshot control volume mounted. A stable `/proc/<host-pid>/root` handle works with sufficient permissions. |
 | `profile_dir` | Private directory outside both roots. Use a new output file for each run. |
 
-The observer opens directory handles with `openat2` and uses one inotify
+The observer pins the root and control volume before it reads the image.
+It opens directory handles with `openat2` and uses one inotify
 watch per image directory on the root mount. It also watches the control
 volume and the phase directory. Allow access to `/proc/self/fd` and enough
 inotify watches. Verify that your filesystem delivers local open and read
@@ -85,8 +86,9 @@ agent/bin/snapshot-image-profile \
 
 Initialize the worker and take the snapshot as usual. The observer stops
 counting at `post-dump`, even if the source resumes serving. It writes the
-profile after CRIU succeeds. Check that Snapshot also published the artifact.
-Discard the profile if capture failed or the artifact was never published.
+profile only after PageBroker confirms publication. If the agent retries
+the dump, the first boundary can describe a different state. The observer
+discards that run even if the next dump succeeds.
 
 ## Collect the Restore Profile
 
@@ -113,8 +115,10 @@ agent/bin/snapshot-image-profile --root "$restore_root" --verified
 `--verified` signals the observer. It does not run a request or check its
 answer. Wait for the observer itself to exit successfully. It requires
 the CRIU boundary, CRIU success, and the agent's `restore-complete` signal
-before it accepts verification. A failed or cold start cannot supply the
-missing CRIU boundary.
+before it accepts verification. If you call `--verified` too soon, it exits
+with an error and leaves the window open. Wait for a verified response
+before retrying. A restore failure or a cold start ends the observation
+without a profile.
 
 Both observers accept `--timeout` as a Go duration. The default is 30
 minutes, including source image verification. Interrupt the observer on
@@ -219,9 +223,12 @@ untrusted profile.
 The observer creates `image-profile-pre-checkpoint` or
 `image-profile-post-restore` in the control volume after installing its
 watches. The agent opens only an armed directory. CRIU callbacks create a
-`boundary-<snapshotID>` file there. The agent signals `success` or `failed`
-when the CRIU call returns. The observer orders these events and accesses
-on one inotify queue. The harness adds `verified` after checking responses.
+`boundary-<snapshotID>` file there. On capture, `success` requires the
+first dump and its publication to succeed. On restore, `success` means
+that CRIU returned successfully. The observer also waits for the agent
+to publish `restore-complete`. The observer orders these events and file
+accesses on one inotify queue. The harness adds `verified` after checking
+responses. A `failed` marker invalidates the run.
 
 The following conditions require action.
 
@@ -229,7 +236,7 @@ The following conditions require action.
 | --- | --- |
 | No boundary before timeout | Check both binaries, the agent environment, the root and control mount, and when the harness released the worker. |
 | Observer cannot arm | Check permissions, inotify limits, and stale phase directories. Use a fresh control volume for a retry. |
-| Lost watch, queue overflow, failed attempt, or early verification | Discard that run. Repeat the entire phase. The observer does not publish a partial result. |
+| Lost watch, queue overflow, failed attempt, or dump retry | Repeat the entire phase. The observer does not publish a partial result. |
 | Wrong snapshot, source, phase, layer, or duplicate run | Supply original files from distinct runs of the same snapshot. The comparison exits with an error. |
 | Missing or corrupt image data | Supply the pinned platform blobs and complete snapshot. Keep the existing restore policy in place. |
 

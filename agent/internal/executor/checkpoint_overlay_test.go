@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -67,6 +68,7 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 		{"terminating", false, "", nil},
 		{"profile terminating", false, "", nil},
 		{"profile serving", true, "", nil},
+		{"profile overlay failure", false, StepCaptureOverlay, []string{"files.img"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -76,31 +78,35 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 			require.NoError(t, os.Mkdir("images", 0o700))
 			opts := &criurpc.CriuOpts{LeaveRunning: proto.Bool(tc.leaveRunning)}
 			data := &types.CheckpointManifest{Artifact: types.ArtifactManifest{ContentUID: "uid", ContainerName: "main"}}
-			profiling := tc.name == "profile terminating" || tc.name == "profile serving"
+			profiling := strings.HasPrefix(tc.name, "profile ")
 			profileDir := filepath.Join("root", podcontract.SnapshotControlMountPath, accessprofile.Directory(accessprofile.PreCheckpoint))
+			var profile *accessprofile.Boundary
 			if profiling {
 				t.Setenv(accessprofile.EnabledEnv, "1")
 				require.NoError(t, os.MkdirAll(profileDir, 0o700))
 				t.Setenv("OVERLAY_TEST_BOUNDARY", filepath.Join(profileDir, accessprofile.BoundaryPrefix+accessprofile.SnapshotID(data)))
+				profile = accessprofile.Open("root", accessprofile.PreCheckpoint, data, logr.Discard())
+				require.NotNil(t, profile)
+				defer profile.Finish(false)
 			}
 			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker}, data,
-				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", "", logr.Discard(), nil, 0, nil, nil)
+				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", "", logr.Discard(), profile, nil, 0, nil, nil)
+			if profiling {
+				require.NoFileExists(t, filepath.Join(profileDir, accessprofile.Success), "still awaiting publication")
+			}
 			if tc.wantStep != "" {
 				require.Error(t, err)
 				require.Equal(t, tc.wantStep, StepOf(err))
 				for _, want := range tc.wantErrs {
 					require.ErrorContains(t, err, want)
 				}
-				if tc.name != "missing notification" {
+				if tc.leaveRunning && tc.name != "missing notification" {
 					require.FileExists(t, "upper/resumed")
 				}
 				require.NoFileExists(t, "images/rootfs-diff.tar")
 				return
 			}
 			require.NoError(t, err)
-			if profiling {
-				require.FileExists(t, filepath.Join(profileDir, accessprofile.Success))
-			}
 			assert.Positive(t, timings.OverlayCaptureDuration)
 			assert.Positive(t, timings.CRIUDumpDuration)
 			members := overlayTestArchiveMembers(t, "images/rootfs-diff.tar")
@@ -145,7 +151,7 @@ func serveOverlayDump(t *testing.T) {
 	}
 	writeOverlayTestDump(t, "images", newOverlayTestRegFile(1, "/original", overlayTestRootMount))
 	scenario := os.Getenv("OVERLAY_TEST_CASE")
-	if scenario == "unreadable image" || scenario == "dump fails after unreadable image" {
+	if scenario == "unreadable image" || scenario == "dump fails after unreadable image" || scenario == "profile overlay failure" {
 		require.NoError(t, os.Remove("images/files.img"))
 	}
 	if req.Opts.GetNotifyScripts() && scenario != "missing notification" {

@@ -227,7 +227,9 @@ func WritePodControlSentinel(kubeletRootDir, podUID, containerName, name string,
 	})
 }
 
-func readSentinelInDir(dir *os.File, name string) ([]byte, error) {
+// ReadSentinelInDir reads a regular file from a pinned control directory.
+// A missing marker returns nil. Never follow a symlink supplied by a Pod.
+func ReadSentinelInDir(dir *os.File, name string) ([]byte, error) {
 	if name == "" || name != filepath.Base(name) || name == ".." {
 		return nil, fmt.Errorf("invalid control sentinel name %q", name)
 	}
@@ -270,7 +272,7 @@ func readControlSentinel(procRoot string, hostPID int, name string) ([]byte, err
 		return nil, fmt.Errorf("control sentinel %q: %w", name, err)
 	}
 	defer dir.Close()
-	return readSentinelInDir(dir, name)
+	return ReadSentinelInDir(dir, name)
 }
 
 // PodControlSentinelExists checks the named files in the physical Pod's control volume.

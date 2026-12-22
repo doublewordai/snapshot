@@ -97,7 +97,7 @@ with open("lib/app.so") as lib:
 	defer func() { require.NoError(t, cleanup()) }()
 	require.Positive(t, pid)
 	tmp := filepath.Join(control, ".complete")
-	touch(t, tmp)
+	require.NoError(t, os.WriteFile(tmp, podcontract.FormatRestoreComplete(podcontract.RestoreComplete{PID: int(pid)}), 0o600))
 	require.NoError(t, os.Rename(tmp, filepath.Join(control, podcontract.RestoreCompleteFile)))
 	require.Eventually(t, func() bool {
 		result, err := os.ReadFile(filepath.Join(control, "result"))

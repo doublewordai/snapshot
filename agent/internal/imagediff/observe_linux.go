@@ -53,6 +53,18 @@ func Observe(ctx context.Context, opts ObserveOptions, ready func()) error {
 	if err != nil {
 		return err
 	}
+	// Verifying large images can take minutes. Pin both mounts first so
+	// reuse of a PID in /proc/PID/root cannot redirect the observer.
+	root, err := unix.Open(opts.Root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(root)
+	control, err := accessprofile.OpenControl(fdPath(root))
+	if err != nil {
+		return fmt.Errorf("open snapshot control mount: %w", err)
+	}
+	defer control.Close()
 	img, err := readImageContext(ctx, opts.Store, source)
 	if err != nil {
 		return err
@@ -67,19 +79,9 @@ func Observe(ctx context.Context, opts ObserveOptions, ready func()) error {
 	}
 	events := os.NewFile(uintptr(fd), "inotify")
 	defer events.Close()
-	root, err := unix.Open(opts.Root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(root)
 	if err := o.watchImage(ctx, fd, root); err != nil {
 		return err
 	}
-	control, err := accessprofile.OpenControl(fdPath(root))
-	if err != nil {
-		return fmt.Errorf("open snapshot control mount: %w", err)
-	}
-	defer control.Close()
 	cleanup, err := o.arm(fd, int(control.Fd()))
 	if err != nil {
 		return err
@@ -229,6 +231,8 @@ func (o *observer) event(wd int, mask uint32, name string) (bool, error) {
 		}
 		if o.result.Phase == accessprofile.PostRestore {
 			switch name {
+			case podcontract.ColdStartFile:
+				return false, fmt.Errorf("cold start instead of restore")
 			case podcontract.RestoreFailedFile:
 				return false, fmt.Errorf("restore failed")
 			case podcontract.RestoreCompleteFile:
@@ -277,7 +281,7 @@ func (o *observer) marker(name string) (bool, error) {
 	}
 	switch name {
 	case accessprofile.Failed:
-		return false, fmt.Errorf("CRIU attempt failed")
+		return false, fmt.Errorf("checkpoint or restore attempt failed")
 	case accessprofile.Success:
 		if o.result.SnapshotID == "" || o.success {
 			return false, fmt.Errorf("missing or repeated CRIU boundary")
