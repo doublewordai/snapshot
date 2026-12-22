@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/logging"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 )
@@ -52,6 +53,7 @@ func ExecuteRestore(
 	renameAbstractSockets bool,
 	preRestore func() error,
 	postRestore func() error,
+	profile *accessprofile.Boundary,
 	log logr.Logger,
 ) (int32, func() error, RestoreReport, error) {
 	settings := m.CRIUDump.CRIU
@@ -131,7 +133,7 @@ func ExecuteRestore(
 
 	inheritedFiles = registerInheritFDs(c, m.K8s.StdioFDs, log)
 
-	notify := &restoreNotify{log: log, preRestore: preRestore, postRestore: postRestore}
+	notify := &restoreNotify{log: log, preRestore: preRestore, postRestore: postRestore, profile: profile}
 	log.V(1).Info("Executing go-criu Restore call")
 	restoreStart := time.Now()
 	if err := c.Restore(criuOpts, notify); err != nil {
@@ -611,6 +613,7 @@ func closeFiles(files []*os.File) {
 
 type restoreNotify struct {
 	criulib.NoNotify
+	profile     *accessprofile.Boundary
 	restoredPID int32
 	preRestore  func() error
 	postRestore func() error
@@ -628,6 +631,7 @@ func (n *restoreNotify) PreRestore() error {
 }
 
 func (n *restoreNotify) PostRestore(pid int32) error {
+	n.profile.Mark()
 	n.restoredPID = pid
 	n.log.Info("CRIU post-restore: process restored", "pid", pid)
 	if n.postRestore != nil {

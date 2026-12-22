@@ -30,6 +30,7 @@ the restore proxy, which Snapshot injects.
 | **Restore proxy** | PID 1 of each restore destination container | Injected by the agent's NRI plugin at container creation. Waits for the restore, then follows the restored process and exits with its status. |
 | **`nsrestore`** | Short-lived helper, exec'd by the agent | Performs the restore from *inside* the destination container's namespaces. |
 | **`snapshotctl`** | CLI | Lower-level checkpoint and restore from a pod manifest, without the CRDs. See [CLI](../reference/cli.md). |
+| **`snapshot-image-profile` and `snapshot-image-diff`** | Optional external tools | Observe image accesses at CRIU boundaries and compare image versions offline. See [Compare a Snapshot with an Updated Image](../operate/image-profiles.md). |
 
 ```mermaid
 flowchart LR

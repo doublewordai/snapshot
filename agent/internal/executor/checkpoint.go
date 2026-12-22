@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
@@ -1243,7 +1244,9 @@ func dumpCheckpoint(
 	if criuOpts.GetLeaveRunning() && state.UpperDir != "" {
 		postDump = func() { overlayErr = readOverlay() }
 	}
-	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log, postDump)
+	profile := accessprofile.Open(state.RootFS, accessprofile.PreCheckpoint, data, log)
+	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log, postDump, profile)
+	profile.Finish(err == nil && overlayErr == nil)
 	if err != nil {
 		// CRIU can still fail after a failed overlay read. The dump is the
 		// step that failed; the overlay error stays in the message.

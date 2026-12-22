@@ -57,8 +57,8 @@ func TestWhiteouts(t *testing.T) {
 }
 
 func TestDependencyChanges(t *testing.T) {
-	link := member{Header: tar.Header{Name: "lib", Typeflag: tar.TypeSymlink, Linkname: "usr/lib"}}
-	alias := member{Header: tar.Header{Name: "alias", Typeflag: tar.TypeLink, Linkname: "usr/lib/x.so"}}
+	link := member{Name: "lib", Typeflag: tar.TypeSymlink, Linkname: "usr/lib"}
+	alias := member{Name: "alias", Typeflag: tar.TypeLink, Linkname: "usr/lib/x.so"}
 	file := regular("usr/lib/x.so", "v1")
 	before := testTree(t, testLayer(t, link, file, alias))
 	for _, tc := range []struct {
@@ -74,7 +74,7 @@ func TestDependencyChanges(t *testing.T) {
 			changed := file
 			tc.change(&changed)
 			after := testTree(t, testLayer(t, link, changed, alias))
-			got := compare(before, after, []string{"/lib/x.so"}, map[string]bool{"/alias": true}, types.OverlayManifest{})
+			got := compare(before, after, []string{"/lib/x.so"}, observations{startup: map[string]bool{"/alias": true}}, types.OverlayManifest{})
 			require.Equal(t, "recapture", got.Recommendation)
 			require.Equal(t, 1, got.ChangedStartup)
 			require.Equal(t, 1, got.ChangedCRIU)
@@ -83,11 +83,11 @@ func TestDependencyChanges(t *testing.T) {
 	}
 	// Replacing the original with identical bytes detaches the alias.
 	after := testTree(t, testLayer(t, link, file, alias), testLayer(t, file))
-	got := compare(before, after, []string{"/alias"}, nil, types.OverlayManifest{})
+	got := compare(before, after, []string{"/alias"}, observations{}, types.OverlayManifest{})
 	require.Equal(t, 1, got.ChangedCRIU)
 	require.Equal(t, 1, got.Unobserved)
 	link.Linkname = "/opt/lib"
-	got = compare(before, testTree(t, testLayer(t, link, file, alias)), []string{"/lib/x.so"}, nil, types.OverlayManifest{})
+	got = compare(before, testTree(t, testLayer(t, link, file, alias)), []string{"/lib/x.so"}, observations{}, types.OverlayManifest{})
 	require.Equal(t, "recapture", got.Recommendation)
 	require.Equal(t, "/lib", got.Changes[0].Path)
 }
@@ -95,7 +95,7 @@ func TestDependencyChanges(t *testing.T) {
 func TestIncompleteEvidence(t *testing.T) {
 	before := testTree(t, testLayer(t, regular("cache/module", "x"), regular("cache2/app", "1")))
 	after := testTree(t, testLayer(t, regular("cache/module", "y"), regular("cache2/app", "1"), regular("new", "z")))
-	got := compare(before, after, []string{"/cache/module", "/generated", "/cache2/app"}, map[string]bool{"/cache2/app": true},
+	got := compare(before, after, []string{"/cache/module", "/generated", "/cache2/app"}, observations{startup: map[string]bool{"/cache2/app": true}},
 		types.OverlayManifest{BindMountDests: []string{"/cache"}})
 	require.Equal(t, []string{"/cache/module", "/generated"}, got.Unresolved)
 	require.Equal(t, 2, got.Unobserved)

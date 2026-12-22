@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
@@ -59,7 +60,7 @@ func stubCRIURestore(t *testing.T, selinux *fakeSELinux, runCRIU func(preRestore
 	t.Cleanup(func() { exposeLSMForRestoreFunc, executeCRIURestoreFunc = originalExpose, originalRestore })
 	exposeLSMForRestoreFunc = selinux.expose
 	executeCRIURestoreFunc = func(_ *criurpc.CriuOpts, _ *types.CheckpointManifest, _, _ string, _ criu.KeepPlan, _ bool,
-		preRestore, _ func() error, _ logr.Logger) (int32, func() error, criu.RestoreReport, error) {
+		preRestore, _ func() error, _ *accessprofile.Boundary, _ logr.Logger) (int32, func() error, criu.RestoreReport, error) {
 		pid, err := runCRIU(preRestore)
 		return pid, func() error { return nil }, criu.RestoreReport{}, err
 	}

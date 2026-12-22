@@ -27,8 +27,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
+	"github.com/ai-dynamo/snapshot/api/podcontract"
 )
 
 const (
@@ -63,6 +65,8 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 		{"unreadable image", true, StepCaptureOverlay, []string{"files.img"}},
 		{"dump fails after unreadable image", true, StepDumpCRIU, []string{"CRIU dump failed", "files.img"}},
 		{"terminating", false, "", nil},
+		{"profile terminating", false, "", nil},
+		{"profile serving", true, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -72,8 +76,15 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 			require.NoError(t, os.Mkdir("images", 0o700))
 			opts := &criurpc.CriuOpts{LeaveRunning: proto.Bool(tc.leaveRunning)}
 			data := &types.CheckpointManifest{Artifact: types.ArtifactManifest{ContentUID: "uid", ContainerName: "main"}}
+			profiling := tc.name == "profile terminating" || tc.name == "profile serving"
+			profileDir := filepath.Join("root", podcontract.SnapshotControlMountPath, accessprofile.Directory(accessprofile.PreCheckpoint))
+			if profiling {
+				t.Setenv(accessprofile.EnabledEnv, "1")
+				require.NoError(t, os.MkdirAll(profileDir, 0o700))
+				t.Setenv("OVERLAY_TEST_BOUNDARY", filepath.Join(profileDir, accessprofile.BoundaryPrefix+accessprofile.SnapshotID(data)))
+			}
 			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker}, data,
-				&types.CheckpointContainerSnapshot{UpperDir: "upper"}, "images", "", logr.Discard(), nil, CheckpointRequest{ResumeSource: tc.leaveRunning}, nil)
+				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", "", logr.Discard(), nil, CheckpointRequest{ResumeSource: tc.leaveRunning}, nil)
 			if tc.wantStep != "" {
 				require.Error(t, err)
 				require.Equal(t, tc.wantStep, StepOf(err))
@@ -87,6 +98,9 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 				return
 			}
 			require.NoError(t, err)
+			if profiling {
+				require.FileExists(t, filepath.Join(profileDir, accessprofile.Success))
+			}
 			assert.Positive(t, timings.OverlayCaptureDuration)
 			assert.Positive(t, timings.CRIUDumpDuration)
 			members := overlayTestArchiveMembers(t, "images/rootfs-diff.tar")
@@ -122,7 +136,11 @@ func serveOverlayDump(t *testing.T) {
 	}
 	req := read()
 	require.Equal(t, criurpc.CriuReqType_DUMP, req.GetType())
-	if !req.Opts.GetLeaveRunning() {
+	boundary := os.Getenv("OVERLAY_TEST_BOUNDARY")
+	if boundary != "" {
+		require.True(t, req.Opts.GetNotifyScripts())
+		require.NoFileExists(t, boundary)
+	} else if !req.Opts.GetLeaveRunning() {
 		require.False(t, req.Opts.GetNotifyScripts())
 	}
 	writeOverlayTestDump(t, "images", newOverlayTestRegFile(1, "/original", overlayTestRootMount))
@@ -134,6 +152,9 @@ func serveOverlayDump(t *testing.T) {
 		send(&criurpc.CriuResp{Type: criurpc.CriuReqType_NOTIFY.Enum(), Success: proto.Bool(true),
 			Notify: &criurpc.CriuNotify{Script: proto.String("post-dump")}})
 		require.True(t, read().GetNotifySuccess())
+		if boundary != "" {
+			require.FileExists(t, boundary, "profile window must close before the source resumes")
+		}
 	}
 	if req.Opts.GetLeaveRunning() {
 		require.NoError(t, os.Rename("upper/original", "upper/resumed"))

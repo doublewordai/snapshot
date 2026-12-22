@@ -41,6 +41,7 @@ This page lists every page in the Snapshot documentation, grouped by section.
 
 - [Deploy Model Revisions With Argo CD](operate/argocd.md) - Checkpoint each revision once and restore its replicas.
 - [Configure Storage](operate/configure-storage.md) - The shared snapshot volume and how to configure it.
+- [Compare a Snapshot with an Updated Image](operate/image-profiles.md) - Find image changes that affect the worker before capture, at capture, or after restore.
 - [Tune Storage](operate/tune-storage/README.md) - Storage option tuning and examples.
 - [Share Snapshots Across Namespaces and Clusters](operate/share-snapshots.md) - Restore a snapshot in a namespace or a cluster that did not take it, with a `SharedSnapshot`.
 - [Upgrade Snapshot and the CRDs](operate/upgrade.md) - Upgrade with `helm upgrade`; the operator updates the CRDs.

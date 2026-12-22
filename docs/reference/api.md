@@ -544,8 +544,11 @@ unless `/tmp` is a volume:
 | `/tmp/snapshot-status/restore-failed`     | Node agent | The restore failed. The agent writes it before it stops the destination container; the restore proxy then exits with code 112. See [Exit codes](restore-pod-contract.md#exit-codes).                              |
 | `/tmp/snapshot-status/cold-start`         | Node agent | Tells the restore proxy to give up on the restore and run the container's own command. See [Cold start](restore-pod-contract.md#cold-start).                                                                      |
 
-A checkpoint always terminates the source process, so there is no
-`snapshot-complete` sentinel. Checkpointing also requires a seccomp profile that
+The optional image observer uses separate directories on this volume.
+See [Compare a Snapshot with an Updated Image](../operate/image-profiles.md#profile-format-and-failure-handling).
+The agent does not wait for the observer before it resumes the source.
+
+There is no `snapshot-complete` sentinel. Checkpointing requires a seccomp profile that
 blocks io_uring (which CRIU cannot checkpoint); the chart installs it at
 `profiles/block-iouring.json`.
 

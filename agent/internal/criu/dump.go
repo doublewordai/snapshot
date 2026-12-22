@@ -20,6 +20,7 @@ import (
 	"github.com/go-logr/logr"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 )
@@ -236,13 +237,17 @@ func SkipNetworkLock(criuOpts *criurpc.CriuOpts) {
 
 type dumpNotify struct {
 	criulib.NoNotify
+	profile  *accessprofile.Boundary
 	postDump func()
 	called   bool
 }
 
 func (n *dumpNotify) PostDump() error {
 	n.called = true
-	n.postDump()
+	n.profile.Mark()
+	if n.postDump != nil {
+		n.postDump()
+	}
 	// Returning an error here closes go-criu's socket without replying.
 	// Always acknowledge the notification so CRIU can finish releasing the
 	// source.
@@ -259,6 +264,7 @@ func ExecuteDump(
 	settings *types.CRIUSettings,
 	log logr.Logger,
 	postDump func(),
+	profile *accessprofile.Boundary,
 ) (time.Duration, error) {
 	imageDir, imageDirFD, err := openPathForCRIU(checkpointDir)
 	if err != nil {
@@ -275,8 +281,8 @@ func ExecuteDump(
 	}
 	criuClient.SetCriuPath(binary)
 	var notify criulib.Notify
-	hook := &dumpNotify{postDump: postDump}
-	if postDump != nil {
+	hook := &dumpNotify{postDump: postDump, profile: profile}
+	if postDump != nil || profile != nil {
 		notify = hook
 	}
 	if err := criuClient.Dump(criuOpts, notify); err != nil {

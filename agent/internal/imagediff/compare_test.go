@@ -19,7 +19,6 @@ import (
 	"github.com/checkpoint-restore/go-criu/v8/crit/images/pstree"
 	"github.com/checkpoint-restore/go-criu/v8/crit/images/regfile"
 	"github.com/opencontainers/go-digest"
-	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -47,11 +46,11 @@ func testSnapshot(t *testing.T, source string) string {
 	write("pstree.img", "PSTREE", &pstree.PstreeEntry{Pid: one, Ppid: zero, Pgid: one, Sid: one})
 	write("ids-1.img", "IDS", &criu_core.TaskKobjIdsEntry{VmId: zero, FilesId: zero, FsId: zero, SighandId: zero, MntNsId: one})
 	write("mountpoints-1.img", "MNTS", &mnt.MntEntry{
-		Fstype: zero, MntId: one, RootDev: zero, ParentMntId: zero, Flags: zero, Root: proto.String("/"),
-		Mountpoint: proto.String("/"), Source: proto.String("none"), Options: proto.String(""),
+		Fstype: zero, MntId: one, RootDev: zero, ParentMntId: zero, Flags: zero, Root: new("/"),
+		Mountpoint: new("/"), Source: new("none"), Options: new(""),
 	})
 	write("files.img", "FILES", &fdinfo.FileEntry{Type: fdinfo.FdTypes_REG.Enum(), Id: one, Reg: &regfile.RegFileEntry{
-		Id: one, Flags: zero, Pos: proto.Uint64(0), MntId: proto.Int32(1), Name: proto.String("/lib/app.so"),
+		Id: one, Flags: zero, Pos: proto.Uint64(0), MntId: proto.Int32(1), Name: new("/lib/app.so"),
 		Fown: &fown.FownEntry{Uid: zero, Euid: zero, Signum: zero, PidType: zero, Pid: zero},
 	}})
 	return dir
@@ -76,9 +75,9 @@ func testBlob(t *testing.T, store string, data any) ocispec.Descriptor {
 func testImage(t *testing.T, store string, layer []byte, compress bool, env ...string) string {
 	t.Helper()
 	config := ocispec.Image{
-		Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
-		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{digest.FromBytes(layer)}},
-		Config:   ocispec.ImageConfig{Env: env},
+		OS: "linux", Architecture: "amd64",
+		RootFS: ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{digest.FromBytes(layer)}},
+		Config: ocispec.ImageConfig{Env: env},
 	}
 	mediaType := ocispec.MediaTypeImageLayer
 	if compress {
@@ -93,7 +92,7 @@ func testImage(t *testing.T, store string, layer []byte, compress bool, env ...s
 	desc := testBlob(t, store, layer)
 	desc.MediaType = mediaType
 	return testBlob(t, store, ocispec.Manifest{
-		Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest,
+		SchemaVersion: 2, MediaType: ocispec.MediaTypeImageManifest,
 		Config: testBlob(t, store, config), Layers: []ocispec.Descriptor{desc},
 	}).Digest.String()
 }
@@ -124,7 +123,7 @@ func TestCompare(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Report{
 		ContentUID: "uid", Container: "worker", Source: source, Target: opts.Target, Recommendation: "recapture",
-		Profiles: 2, CRIUPaths: 1, StartupPaths: 2, Changed: 3, ChangedCRIU: 1, ChangedStartup: 2, Unobserved: 1,
+		MissingPhases: []string{"pre-checkpoint", "post-restore"}, Profiles: 2, CRIUPaths: 1, StartupPaths: 2, Changed: 3, ChangedCRIU: 1, ChangedStartup: 2, Unobserved: 1,
 		Changes: []Change{
 			{Path: "/app/main.py", Kind: "removed", Startup: true},
 			{Path: "/lib/app.so", Kind: "modified", CRIU: true, Startup: true},
@@ -135,7 +134,7 @@ func TestCompare(t *testing.T) {
 	got, err = Compare(opts)
 	require.NoError(t, err)
 	require.NotEqual(t, source, opts.Target)
-	require.Equal(t, "reuse-candidate", got.Recommendation)
+	require.Equal(t, "review", got.Recommendation)
 	require.Empty(t, got.Changes)
 
 	opts.Target = testImage(t, targetStore, original, false, "FLAG=new")
@@ -166,7 +165,7 @@ func TestProfileBinding(t *testing.T) {
 	for _, next := range []string{first, testProfile(t, source, "2", map[string]int{"a": 1}),
 		testProfile(t, source, "2", map[string]int{"../a": 0}), testProfile(t, source, "2", nil),
 		testProfile(t, digest.FromString("another").String(), "2", map[string]int{"a": 0})} {
-		_, err = img.startupPaths(source, []string{first, next})
+		_, err = img.readProfiles(source, "", []string{first, next})
 		require.Error(t, err)
 	}
 	file, err := blobPath(store, img.manifest.Layers[0].Digest)
@@ -188,7 +187,7 @@ func TestSourceBinding(t *testing.T) {
 	require.Error(t, img.checkSource(store, source, source.String(), "arm64"))
 	require.Error(t, img.checkSource(store, source, "", "amd64"))
 	index := ocispec.Index{
-		Versioned: specs.Versioned{SchemaVersion: 2},
+		SchemaVersion: 2,
 		Manifests: []ocispec.Descriptor{
 			{Digest: source, Platform: &img.config.Platform},
 			{Digest: digest.FromString("arm"), Platform: &ocispec.Platform{OS: "linux", Architecture: "arm64"}},
@@ -216,7 +215,7 @@ func TestIndependentEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			after := testTree(t, testLayer(t, regular("app", "1"), regular("lib", "1")), testLayer(t, tc.update))
-			got := compare(before, after, []string{"/lib"}, map[string]bool{"/app": true}, types.OverlayManifest{})
+			got := compare(before, after, []string{"/lib"}, observations{startup: map[string]bool{"/app": true}}, types.OverlayManifest{})
 			require.Equal(t, tc.recommendation, got.Recommendation)
 			require.Equal(t, tc.criu, got.ChangedCRIU)
 			require.Equal(t, tc.startup, got.ChangedStartup)

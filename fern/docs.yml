@@ -100,6 +100,9 @@ navigation:
       - page: Configure Storage
         path: ../docs/operate/configure-storage.md
         slug: configure-storage
+      - page: Compare a Snapshot with an Updated Image
+        path: ../docs/operate/image-profiles.md
+        slug: image-profiles
       - section: Tune Storage
         slug: tune-storage
         path: ../docs/operate/tune-storage/README.md

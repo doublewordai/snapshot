@@ -21,7 +21,7 @@ func main() {
 	flag.StringVar(&opts.TargetStore, "target-store", "", "target OCI store (default: same as -store)")
 	flag.StringVar(&opts.Source, "source", "", "source platform manifest digest (sha256:...)")
 	flag.StringVar(&opts.Target, "target", "", "updated platform manifest digest (sha256:...)")
-	flag.Func("profile", "raw startup profile JSON (repeat for each run)", func(name string) error {
+	flag.Func("profile", "snapshot phase or legacy startup profile JSON (repeat for each file)", func(name string) error {
 		opts.Profiles = append(opts.Profiles, name)
 		return nil
 	})
