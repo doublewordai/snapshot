@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ai-dynamo/snapshot/agent/internal/retrystatus"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/agent/pkg/provenance"
@@ -45,7 +46,12 @@ var errRuntimeIdentityUnavailable = errors.New("runtime pod identity unavailable
 func snapshotRequestAnnotations(p *corev1.Pod) map[string]string {
 	result := map[string]string{}
 	for k, v := range p.Annotations {
-		if strings.HasPrefix(k, "nvidia.com/") {
+		// The provider records these after reflection, independently of
+		// the request on the origin Pod.
+		if k == podcontract.RestoreContainerIDsAnnotation || k == retrystatus.Annotation {
+			continue
+		}
+		if k == expectedContentUIDAnnotation || strings.HasPrefix(k, "nvidia.com/") {
 			result[k] = v
 		}
 	}

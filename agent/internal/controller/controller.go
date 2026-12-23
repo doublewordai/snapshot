@@ -576,8 +576,13 @@ func (w *NodeController) Run(ctx context.Context) error {
 
 	// The stores are not in syncFuncs: during an upgrade the agent can start
 	// before the SnapshotStore CRD exists. The wait for them is bounded.
-	storeFactory := dynamicinformer.NewDynamicSharedInformerFactory(w.dynClient, snapshotContentResyncInterval)
-	w.stores = snapshotstore.InformerSource{Informer: storeFactory.ForResource(snapshotstore.GVR).Informer()}
+	var storeFactory dynamicinformer.DynamicSharedInformerFactory
+	// The remote agent accepts only node-local artifacts. Its metadata
+	// credentials do not need access to the cluster's stores.
+	if w.remote == nil {
+		storeFactory = dynamicinformer.NewDynamicSharedInformerFactory(w.dynClient, snapshotContentResyncInterval)
+		w.stores = snapshotstore.InformerSource{Informer: storeFactory.ForResource(snapshotstore.GVR).Informer()}
+	}
 
 	// Source-pod informer: keyed on CaptureEligibleLabel, the promotion label reconcileCapture adds
 	// only after a source pod passes validation, so only validated pods feed the queue.
@@ -630,7 +635,9 @@ func (w *NodeController) Run(ctx context.Context) error {
 	// Pod groups share cancellation but never block standalone cache sync.
 	restoreFactory.Start(ctx.Done())
 	dynFactory.Start(ctx.Done())
-	storeFactory.Start(ctx.Done())
+	if storeFactory != nil {
+		storeFactory.Start(ctx.Done())
+	}
 	sourceFactory.Start(ctx.Done())
 	if groupFactory != nil {
 		groupFactory.Start(ctx.Done())
@@ -640,7 +647,7 @@ func (w *NodeController) Run(ctx context.Context) error {
 	if !cache.WaitForCacheSync(ctx.Done(), syncFuncs...) {
 		return fmt.Errorf("failed to sync informer caches")
 	}
-	if !snapshotstore.WaitSynced(ctx, w.stores, storeSyncTimeout) {
+	if storeFactory != nil && !snapshotstore.WaitSynced(ctx, w.stores, storeSyncTimeout) {
 		w.log.Info("SnapshotStore objects are not read; bound content fails with StoreUnavailable until they are",
 			"waited", storeSyncTimeout)
 	}

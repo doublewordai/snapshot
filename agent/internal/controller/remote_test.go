@@ -29,6 +29,7 @@ import (
 
 	"github.com/ai-dynamo/snapshot/agent/internal/executor"
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
+	"github.com/ai-dynamo/snapshot/agent/internal/retrystatus"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	agenttypes "github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/agent/pkg/artifact"
@@ -221,6 +222,8 @@ func TestRemoteCaptureRejectsUnboundRuntime(t *testing.T) {
 		{"wrong mapped namespace", func(f *remoteFixture) {
 			require.NoError(t, unstructured.SetNestedField(f.mapping.Object, "elsewhere", "spec", "desiredMapping", "inference"))
 		}},
+		{"changed content UID", func(f *remoteFixture) { f.local.Annotations[expectedContentUIDAnnotation] = "other" }},
+		{"changed retry limit", func(f *remoteFixture) { f.local.Annotations[podcontract.RestoreRetryLimitAnnotation] = "5" }},
 		{"changed restore policy", func(f *remoteFixture) { f.local.Annotations[podcontract.RestoreFromAnnotation] = "injected" }},
 		{"missing cleanup delegation", func(f *remoteFixture) { f.content.Annotations = nil }},
 		{"artifact-addressed content", func(f *remoteFixture) {
@@ -698,4 +701,14 @@ func TestRemoteInterruptedCaptureStopsOnlyItsSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRemoteRestoreSeparatesProviderStatusFromRequests(t *testing.T) {
+	origin := restorePod(map[string]string{podcontract.RestoreFromAnnotation: "snapshot-a", expectedContentUIDAnnotation: "selected"})
+	provider := origin.DeepCopy()
+	provider.Annotations[podcontract.RestoreContainerIDsAnnotation] = "main=container-id"
+	provider.Annotations[retrystatus.Annotation] = "pending"
+	assert.Equal(t, snapshotRequestAnnotations(origin), snapshotRequestAnnotations(provider))
+	delete(provider.Annotations, expectedContentUIDAnnotation)
+	assert.NotEqual(t, snapshotRequestAnnotations(origin), snapshotRequestAnnotations(provider))
 }
