@@ -204,6 +204,11 @@ type CheckpointSpec struct {
 	// capture. NVIDIA does not define a process's state after such a call is interrupted, so an
 	// expired call ends the handback and the source. Absent is read as DefaultCUDACallTimeoutSeconds.
 	CUDACallTimeoutSeconds *int `yaml:"cudaCallTimeoutSeconds"`
+	// SourceRawPages keeps inline page compression off the serving worker's pause.
+	SourceRawPages bool `yaml:"sourceRawPages,omitempty"`
+	// Source concurrency is opt-in. Zero and one both keep serial helpers.
+	SourceCheckpointConcurrency int `yaml:"sourceCheckpointConcurrency,omitempty"`
+	SourceRestoreConcurrency    int `yaml:"sourceRestoreConcurrency,omitempty"`
 }
 
 // ResolveRetryLimit reports the retries a capture may take. The request's own value wins when it
@@ -237,6 +242,9 @@ func (c *CheckpointSpec) CUDACallTimeout() time.Duration {
 }
 
 func (c *CheckpointSpec) Validate() error {
+	if c.SourceCheckpointConcurrency < 0 || c.SourceRestoreConcurrency < 0 {
+		return &ConfigError{Field: "checkpoint", Message: "source CUDA concurrency cannot be negative"}
+	}
 	// Bounded the same as the spec fields, so the cluster default cannot hand a
 	// request more attempts than the request could have asked for itself.
 	if c.DefaultRetryLimit != nil && (*c.DefaultRetryLimit < 0 || *c.DefaultRetryLimit > snapshotv1alpha1.MaxCheckpointRetryLimit) {

@@ -142,6 +142,16 @@ data:
       defaultRetryLimit: {{ .Values.config.checkpoint.defaultRetryLimit | default 0 }}
       cudaCallTimeoutSeconds: {{ .Values.config.checkpoint.cudaCallTimeoutSeconds | default 300 }}
 
+      {{- with .Values.config.checkpoint.sourceRawPages }}
+      sourceRawPages: {{ . }}
+      {{- end }}
+      {{- if gt (int (.Values.config.checkpoint.sourceCheckpointConcurrency | default 1)) 1 }}
+      sourceCheckpointConcurrency: {{ .Values.config.checkpoint.sourceCheckpointConcurrency }}
+      {{- end }}
+      {{- if gt (int (.Values.config.checkpoint.sourceRestoreConcurrency | default 1)) 1 }}
+      sourceRestoreConcurrency: {{ .Values.config.checkpoint.sourceRestoreConcurrency }}
+      {{- end }}
+
     restore:
       timeoutSeconds: {{ .Values.config.restore.timeoutSeconds }}
       restoreTimeoutSeconds: {{ .Values.config.restore.timeoutSeconds }}

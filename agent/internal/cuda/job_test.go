@@ -172,7 +172,7 @@ if [ "$action" = checkpoint ]; then printf '|%s' "$pid" >> "$job_file"; fi
 	t.Setenv("DYNAMO_TEST_TRACE", trace)
 	t.Setenv("DYNAMO_TEST_JOB_FILE", liveJobFile)
 
-	if _, err := CheckpointProcessTree(context.Background(), []int{101, 202}, liveJobFile, checkpointDir, logr.Discard()); err != nil {
+	if _, err := (&Source{JobFile: liveJobFile, CheckpointConcurrency: 2, Devices: []string{"GPU-a", "GPU-b"}}).CheckpointProcessTree(context.Background(), []int{101, 202}, checkpointDir, logr.Discard()); err != nil {
 		t.Fatalf("CheckpointProcessTree() error = %v", err)
 	}
 	traceContent, err := os.ReadFile(trace)

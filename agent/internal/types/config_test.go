@@ -282,3 +282,14 @@ func TestAgentConfigValidateCompressionLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointSourceOptions(t *testing.T) {
+	var spec CheckpointSpec
+	require.NoError(t, yaml.Unmarshal([]byte("sourceRawPages: true\nsourceCheckpointConcurrency: 2\nsourceRestoreConcurrency: 3\n"), &spec))
+	require.NoError(t, spec.Validate())
+	require.True(t, spec.SourceRawPages)
+	require.Equal(t, 2, spec.SourceCheckpointConcurrency)
+	require.Equal(t, 3, spec.SourceRestoreConcurrency)
+	spec.SourceRestoreConcurrency = -1
+	require.Error(t, spec.Validate())
+}

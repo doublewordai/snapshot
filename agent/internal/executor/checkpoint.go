@@ -370,19 +370,27 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	if err != nil {
 		return result, failStep(StepInspectCuInterpose, err)
 	}
-	cudaJobFile := ""
+	source := &cuda.Source{}
+	if req.ResumeSource {
+		source.Devices = cuda.GPUUUIDs(state.GPUs)
+		if len(source.Devices) == len(state.GPUs.Devices) {
+			source.CheckpointConcurrency = cfg.Checkpoint.SourceCheckpointConcurrency
+			source.RestoreConcurrency = cfg.Checkpoint.SourceRestoreConcurrency
+		}
+		log = log.WithValues("sourcePodUID", req.SourcePodUID, "contentUID", req.ContentUID)
+	}
 	if len(state.CUDAHostPIDs) > 0 && !usePageBrokerGPU {
-		cudaJobFile, err = cuda.StageJobFile(state.RootFS, tmpDir)
+		source.JobFile, err = cuda.StageJobFile(state.RootFS, tmpDir)
 		if err != nil {
 			return result, failStep(StepStageCUDAJobFile, err)
 		}
-		if err := cuda.CheckJobFile(cudaJobFile, len(state.GPUs.Devices), state.CuInterpose.UsesCoordinator()); err != nil {
+		if err := cuda.CheckJobFile(source.JobFile, len(state.GPUs.Devices), state.CuInterpose.UsesCoordinator()); err != nil {
 			return result, failStep(StepStageCUDAJobFile, err)
 		}
 	}
 
 	key, plan := selectCompression(req, state, cfg, tmpDir, usePageBrokerGPU)
-	if key != "" {
+	if plan != "" {
 		// A concurrent capture may use another plan. Resolve into a private config,
 		// shared by the dump options, the saved manifest and all retries.
 		resolved := *cfg
@@ -484,17 +492,22 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 	if profile != nil {
 		defer func() { profile.Finish(firstDumpPublished) }()
 	}
-	captureTimings, err := captureCheckpointFunc(ctx, criuOpts, &cfg.CRIU, data, state, tmpDir, cudaJobFile, log, profile, gpu, req, checkProcesses)
+	captureTimings, err := captureCheckpointFunc(ctx, criuOpts, &cfg.CRIU, data, state, tmpDir, source, log, profile, gpu, req, checkProcesses)
+	var handback time.Duration
 	if sourceDir != nil {
+		start := time.Now()
 		// Even a failed dump may have locked CUDA. Release the workload only
 		// after checking that both the GPU processes and Linux tasks can run.
 		if err := finishServingCapture(err, data.CuInterpose.UsesCoordinator(), sourceDir, sourceFD, func() error {
 			handbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceHandbackBound(state, callTimeout))
 			defer cancel()
-			return resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, tmpDir, cudaJobFile, callTimeout, log)
+			return resumeCheckpointSource(handbackCtx, rt, state, req.ContainerID, sourceDir, tmpDir, source, callTimeout, log)
 		}); err != nil {
+			log.Info("Source handback failed", "duration", time.Since(start).String())
 			return result, err
 		}
+		handback = time.Since(start)
+		log.Info("Source handback complete", "duration", handback.String())
 	}
 	if captureTimings != nil {
 		result.DumpRetries = captureTimings.DumpRetries
@@ -573,7 +586,7 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		captureTimings.CUDACheckpointDuration,
 		captureTimings.CRIUDumpDuration,
 		captureTimings.OverlayCaptureDuration,
-		switchDuration, offlineDuration,
+		switchDuration, offlineDuration, handback,
 		groupDuration,
 		captureTimings.NetworkPreparationDuration,
 	)
@@ -584,6 +597,9 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 		"overlay_capture":               captureTimings.OverlayCaptureDuration.String(),
 		"remove_old_version_and_switch": switchDuration.String(),
 		"unaccounted":                   unaccounted.String(),
+	}
+	if req.ResumeSource {
+		phases["source_handback"] = handback.String()
 	}
 	if req.Group != nil {
 		phases["group"] = groupDuration.String()
@@ -608,7 +624,7 @@ func checkpoint(ctx context.Context, rt snapshotruntime.Runtime, log logr.Logger
 			"compressed":        captureTimings.Compressed,
 		}
 	}
-	if key != "" {
+	if plan != "" {
 		summary["compression_plan"] = plan
 		summary["offline_compression"] = offlineDuration.String()
 	}
@@ -702,7 +718,7 @@ func failClaimedSource(dir *os.File, sourceFD int) error {
 	return err
 }
 
-func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, state *types.CheckpointContainerSnapshot, containerID string, dir *os.File, checkpointDir, jobFile string, callTimeout time.Duration, log logr.Logger) error {
+func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, state *types.CheckpointContainerSnapshot, containerID string, dir *os.File, checkpointDir string, source *cuda.Source, callTimeout time.Duration, log logr.Logger) error {
 	resolveCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	pid, _, err := rt.ResolveContainer(resolveCtx, containerID)
 	cancel()
@@ -721,7 +737,7 @@ func resumeCheckpointSource(ctx context.Context, rt snapshotruntime.Runtime, sta
 	if len(pids) == 0 {
 		return errors.New("source process tree disappeared")
 	}
-	if err := cuda.ReviveSource(ctx, state.CUDAHostPIDs, cuda.DefaultHelperBinaryPath, jobFile, callTimeout, log); err != nil {
+	if err := source.Revive(ctx, state.CUDAHostPIDs, cuda.DefaultHelperBinaryPath, callTimeout, log); err != nil {
 		return err
 	}
 	if released, reason := snapshotruntime.Released(snapshotruntime.HostProcPath, pids); !released {
@@ -1044,12 +1060,12 @@ var captureCheckpointFunc = captureCheckpoint
 
 // captureCheckpoint checkpoints the GPU state, coordinates grouped TCP streams,
 // and dumps the source.
-func captureCheckpoint(ctx context.Context, criuOpts *criurpc.CriuOpts, criuSettings *types.CRIUSettings, data *types.CheckpointManifest, state *types.CheckpointContainerSnapshot, checkpointDir, cudaJobFile string, log logr.Logger, profile *accessprofile.Boundary, gpu *pagebroker.CustomStorageExecution, req CheckpointRequest, checkProcesses func() error) (*checkpointPhaseTimings, error) {
+func captureCheckpoint(ctx context.Context, criuOpts *criurpc.CriuOpts, criuSettings *types.CRIUSettings, data *types.CheckpointManifest, state *types.CheckpointContainerSnapshot, checkpointDir string, source *cuda.Source, log logr.Logger, profile *accessprofile.Boundary, gpu *pagebroker.CustomStorageExecution, req CheckpointRequest, checkProcesses func() error) (*checkpointPhaseTimings, error) {
 	timings := &checkpointPhaseTimings{}
 	retriesRemaining := req.DumpRetriesRemaining
 
 	// GPU capture must finish before CRIU and filesystem capture.
-	gpuDuration, gpuBytes, err := captureGPU(ctx, data, state, checkpointDir, cudaJobFile, log, gpu, req.Group, checkProcesses)
+	gpuDuration, gpuBytes, err := captureGPU(ctx, data, state, checkpointDir, source, log, gpu, req.Group, checkProcesses)
 	if err != nil {
 		return nil, failStepUnlessNamed(StepCheckpointGPU, err)
 	}
@@ -1335,15 +1351,15 @@ func captureOverlay(upperDir string, overlay types.OverlayManifest, checkpointDi
 
 // prepareCuInterposeFunc and checkpointProcessTreeFunc are overridden in tests:
 // cuda.PrepareCuInterpose runs the cuInterpose coordinator in the source's
-// namespaces, and cuda.CheckpointProcessTree runs the CUDA checkpoint helper
+// namespaces, and cuda.Source.CheckpointProcessTree runs the CUDA checkpoint helper
 // on the source's processes, which a unit test cannot satisfy.
 var (
 	prepareCuInterposeFunc    = cuda.PrepareCuInterpose
-	checkpointProcessTreeFunc = cuda.CheckpointProcessTree
+	checkpointProcessTreeFunc = (*cuda.Source).CheckpointProcessTree
 )
 
 func captureGPU(ctx context.Context, data *types.CheckpointManifest, state *types.CheckpointContainerSnapshot,
-	checkpointDir, cudaJobFile string, log logr.Logger, gpu *pagebroker.CustomStorageExecution, g *group.Member, checkProcesses func() error,
+	checkpointDir string, source *cuda.Source, log logr.Logger, gpu *pagebroker.CustomStorageExecution, g *group.Member, checkProcesses func() error,
 ) (time.Duration, uint64, error) {
 	if len(state.CUDAHostPIDs) == 0 {
 		return 0, 0, nil
@@ -1389,7 +1405,7 @@ func captureGPU(ctx context.Context, data *types.CheckpointManifest, state *type
 		}
 		return time.Since(start), saved, nil
 	}
-	timings, err := checkpointProcessTreeFunc(ctx, state.CUDAHostPIDs, cudaJobFile, checkpointDir, log)
+	timings, err := checkpointProcessTreeFunc(source, ctx, state.CUDAHostPIDs, checkpointDir, log)
 	if err != nil {
 		return 0, 0, fmt.Errorf("CUDA checkpoint failed: %w", err)
 	}
