@@ -116,3 +116,25 @@ func TestOfflinePageConversionRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, raw, got)
 }
+
+func TestRawPagesOnlyForContinuingSource(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &types.AgentConfig{}
+	cfg.Checkpoint.SourceRawPages = true
+	cfg.Storage.BasePath = dir
+	cfg.CRIU.Compress = true
+	cfg.CRIU.AutoCompress = true
+	state := &types.CheckpointContainerSnapshot{}
+	request := CheckpointRequest{SnapshotName: "worker", ResumeSource: true}
+	key, plan := selectCompression(request, state, cfg, dir, false)
+	require.Empty(t, key)
+	require.Equal(t, rawPages, plan)
+	settings := cfg.CRIU
+	plan.apply(&settings)
+	require.False(t, settings.Compress)
+
+	request.ResumeSource = false
+	key, plan = selectCompression(request, state, cfg, dir, false)
+	require.NotEmpty(t, key)
+	require.Equal(t, inlineLarge, plan)
+}

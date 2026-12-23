@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
+	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/api/podcontract"
@@ -90,7 +91,7 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 				defer profile.Finish(false)
 			}
 			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker}, data,
-				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", "", logr.Discard(), profile, nil, CheckpointRequest{ResumeSource: tc.leaveRunning}, nil)
+				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", &cuda.Source{}, logr.Discard(), profile, nil, CheckpointRequest{ResumeSource: tc.leaveRunning}, nil)
 			if profiling {
 				require.NoFileExists(t, filepath.Join(profileDir, accessprofile.Success), "still awaiting publication")
 			}

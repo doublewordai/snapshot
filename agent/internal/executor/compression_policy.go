@@ -204,6 +204,10 @@ func (h *compressionHistory) record(key string, plan compressionPlan, elapsed ti
 }
 
 func selectCompression(req CheckpointRequest, state *types.CheckpointContainerSnapshot, cfg *types.AgentConfig, dir string, gpu bool) (string, compressionPlan) {
+	// A fixed control must not train the adaptive selector or start conversion.
+	if req.ResumeSource && cfg.Checkpoint.SourceRawPages {
+		return "", rawPages
+	}
 	if !cfg.CRIU.AutoCompress || req.SnapshotName == "" || cfg.CRIU.AutoDedup || cfg.CRIU.LazyPages {
 		return "", ""
 	}

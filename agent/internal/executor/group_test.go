@@ -1685,7 +1685,7 @@ func stubGPUCheckpoint(t *testing.T, prepare func(cuda.CuInterposeTarget) error,
 	originalPrepare, originalCheckpoint := prepareCuInterposeFunc, checkpointProcessTreeFunc
 	t.Cleanup(func() { prepareCuInterposeFunc, checkpointProcessTreeFunc = originalPrepare, originalCheckpoint })
 	prepareCuInterposeFunc = func(_ context.Context, target cuda.CuInterposeTarget, _ string) error { return prepare(target) }
-	checkpointProcessTreeFunc = func(context.Context, []int, string, string, logr.Logger) (cuda.CheckpointPhaseTimings, error) {
+	checkpointProcessTreeFunc = func(*cuda.Source, context.Context, []int, string, logr.Logger) (cuda.CheckpointPhaseTimings, error) {
 		checkpointed()
 		return cuda.CheckpointPhaseTimings{}, nil
 	}
@@ -1728,7 +1728,7 @@ func stubCapture(t *testing.T, capture func(*types.CheckpointManifest) (*checkpo
 	original := captureCheckpointFunc
 	t.Cleanup(func() { captureCheckpointFunc = original })
 	captureCheckpointFunc = func(_ context.Context, _ *criurpc.CriuOpts, _ *types.CRIUSettings, data *types.CheckpointManifest,
-		_ *types.CheckpointContainerSnapshot, _, _ string, _ logr.Logger, _ *accessprofile.Boundary, _ *pagebroker.CustomStorageExecution,
+		_ *types.CheckpointContainerSnapshot, _ string, _ *cuda.Source, _ logr.Logger, _ *accessprofile.Boundary, _ *pagebroker.CustomStorageExecution,
 		_ CheckpointRequest, _ func() error,
 	) (*checkpointPhaseTimings, error) {
 		return capture(data)

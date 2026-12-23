@@ -28,11 +28,11 @@ const (
 var cudaCheckpointHelperBinary = DefaultHelperBinaryPath
 
 func lock(ctx context.Context, pid int, log logr.Logger) error {
-	return runAction(ctx, pid, actionLock, "", DefaultHelperBinaryPath, true, log)
+	return runAction(ctx, pid, actionLock, "", cudaCheckpointHelperBinary, true, log)
 }
 
 func checkpoint(ctx context.Context, pid int, log logr.Logger) error {
-	return runAction(ctx, pid, actionCheckpoint, "", DefaultHelperBinaryPath, true, log)
+	return runAction(ctx, pid, actionCheckpoint, "", cudaCheckpointHelperBinary, true, log)
 }
 
 func restoreProcess(ctx context.Context, pid int, deviceMap, helperBinaryPath string, log logr.Logger) error {

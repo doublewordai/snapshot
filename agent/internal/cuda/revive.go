@@ -52,33 +52,44 @@ func ReviveSourceCalls(processes int) int {
 	return 4 * processes
 }
 
-// ReviveSource runs each operation serially against the source's live CUDA job
-// file. The staged artifact is reserved for future restore Pods.
+// ReviveSource preserves serial recovery for callers without a verified GPU map.
 //
 // callTimeout bounds each helper call rather than the whole revival, so a large
 // tree takes as long as its processes need; zero leaves only ctx. NVIDIA does not
 // define a process's state after a restore or unlock is interrupted, so an
 // expired call is not retried: the revival fails.
 func ReviveSource(ctx context.Context, pids []int, helperBinaryPath, jobFile string, callTimeout time.Duration, log logr.Logger) error {
+	return (&Source{JobFile: jobFile}).Revive(ctx, pids, helperBinaryPath, callTimeout, log)
+}
+
+// Revive returns each rank to its original GPU and then unlocks the tree.
+func (s *Source) Revive(ctx context.Context, pids []int, helperBinaryPath string, callTimeout time.Duration, log logr.Logger) error {
 	readState := func(pid int) (string, error) {
 		ctx, cancel := callContext(ctx, callTimeout)
 		defer cancel()
-		return getStateWithJob(ctx, pid, helperBinaryPath, jobFile, true)
+		start := time.Now()
+		state, err := getStateWithJob(ctx, pid, helperBinaryPath, s.JobFile, true)
+		s.report(log, pid, "state", start, err)
+		return state, err
 	}
 	run := func(pid int, action string) error {
 		ctx, cancel := callContext(ctx, callTimeout)
 		defer cancel()
-		return reviveAction(ctx, pid, action, helperBinaryPath, jobFile, log)
+		start := time.Now()
+		err := reviveAction(ctx, pid, action, helperBinaryPath, s.JobFile, log)
+		s.report(log, pid, action, start, err)
+		return err
 	}
-	var locked []int
-	for _, pid := range pids {
+	locked := make([]bool, len(pids))
+	err := runRanks(ctx, len(pids), s.width(s.RestoreConcurrency), func(i int) error {
+		pid := pids[i]
 		state, err := readState(pid)
 		if err != nil {
 			return fmt.Errorf("read GPU state of process %d: %w", pid, err)
 		}
 		switch state {
 		case StateRunning:
-			continue
+			return nil
 		case StateCheckpointed:
 			if err := run(pid, actionRestore); err != nil {
 				return fmt.Errorf("restore process %d: %w", pid, err)
@@ -88,10 +99,17 @@ func ReviveSource(ctx context.Context, pids []int, helperBinaryPath, jobFile str
 		default:
 			return fmt.Errorf("process %d is %q and cannot be revived", pid, state)
 		}
-		locked = append(locked, pid)
+		locked[i] = true
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	// Rank-local restore is complete across the whole tree before any rank unlocks.
-	for _, pid := range locked {
+	for i, pid := range pids {
+		if !locked[i] {
+			continue
+		}
 		if err := run(pid, actionUnlock); err != nil {
 			return fmt.Errorf("unlock process %d: %w", pid, err)
 		}

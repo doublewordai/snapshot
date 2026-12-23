@@ -41,6 +41,17 @@
               "minimum": 0,
               "maximum": 10
             },
+            "sourceRawPages": {
+              "type": "boolean"
+            },
+            "sourceCheckpointConcurrency": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "sourceRestoreConcurrency": {
+              "type": "integer",
+              "minimum": 0
+            },
             "cudaCallTimeoutSeconds": {
               "type": "integer",
               "minimum": 1

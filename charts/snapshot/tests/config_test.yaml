@@ -130,3 +130,18 @@ tests:
       - matchRegex:
           path: data["config.yaml"]
           pattern: "decompressThreads: 8"
+
+  - it: keeps source performance overrides absent by default
+    asserts:
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: "sourceRawPages|sourceCheckpointConcurrency|sourceRestoreConcurrency"
+  - it: configures source capture and recovery separately
+    set:
+      config.checkpoint.sourceRawPages: true
+      config.checkpoint.sourceCheckpointConcurrency: 2
+      config.checkpoint.sourceRestoreConcurrency: 3
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'sourceRawPages: true\n  sourceCheckpointConcurrency: 2\n  sourceRestoreConcurrency: 3'

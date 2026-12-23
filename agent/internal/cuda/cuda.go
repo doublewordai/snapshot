@@ -698,30 +698,36 @@ func BuildDeviceMap(sourceUUIDs, targetUUIDs []string, log logr.Logger) (string,
 // CheckpointProcessTree locks and checkpoints CUDA state for all given PIDs,
 // then persists the launch-job state needed to restore them.
 // On failure, the caller is expected to fail the operation and terminate the workload.
-func CheckpointProcessTree(ctx context.Context, cudaPIDs []int, jobFile, checkpointDir string, log logr.Logger) (CheckpointPhaseTimings, error) {
-	var timings CheckpointPhaseTimings
-
+func (s *Source) CheckpointProcessTree(ctx context.Context, cudaPIDs []int, checkpointDir string, log logr.Logger) (CheckpointPhaseTimings, error) {
 	start := time.Now()
 	for _, pid := range cudaPIDs {
-		if err := lockWithJobFile(ctx, pid, jobFile, log); err != nil {
-			timings.TotalDuration = time.Since(start)
-			return timings, err
+		begin := time.Now()
+		err := lockWithJobFile(ctx, pid, s.JobFile, log)
+		s.report(log, pid, actionLock, begin, err)
+		if err != nil {
+			return CheckpointPhaseTimings{TotalDuration: time.Since(start)}, err
 		}
 	}
-
-	for _, pid := range cudaPIDs {
-		if err := checkpointWithJobFile(ctx, pid, jobFile, log); err != nil {
-			timings.TotalDuration = time.Since(start)
-			return timings, err
-		}
+	s.inspectLocked(ctx, cudaPIDs, log)
+	width := s.width(s.CheckpointConcurrency)
+	if s.Devices != nil {
+		log.Info("Source CUDA concurrency", "checkpoint", width, "restore", s.width(s.RestoreConcurrency))
 	}
-	if err := refreshJobFileArtifact(jobFile, checkpointDir); err != nil {
-		timings.TotalDuration = time.Since(start)
-		return timings, err
+	err := runRanks(ctx, len(cudaPIDs), width, func(i int) error {
+		pid := cudaPIDs[i]
+		begin := time.Now()
+		err := checkpointWithJobFile(ctx, pid, s.JobFile, log)
+		s.report(log, pid, actionCheckpoint, begin, err)
+		return err
+	})
+	if err == nil {
+		err = refreshJobFileArtifact(s.JobFile, checkpointDir)
 	}
-	timings.TotalDuration = time.Since(start)
-
-	return timings, nil
+	if err != nil {
+		// Keep recovery serial for a tree that could be only partly suspended.
+		s.placement = nil
+	}
+	return CheckpointPhaseTimings{TotalDuration: time.Since(start)}, err
 }
 
 // RestoreAndUnlockProcessTree restores and unlocks CUDA state for the given PIDs.
