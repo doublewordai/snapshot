@@ -38,6 +38,9 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  # The suite slot wait asks GitHub whether the jobs that own the suite
+  # namespaces ahead of it are completed.
+  actions: read
   contents: read
   packages: read
 
@@ -138,6 +141,7 @@ jobs:
         timeout-minutes: 180
         env:
           KUBECONFIG: ${{ steps.host.outputs.kubeconfig }}
+          GH_TOKEN: ${{ github.token }}
         run: uv run --locked --project e2e python -m snapshot_e2e.infra.suite_slot
 
       - name: Create vCluster target
@@ -201,6 +205,16 @@ jobs:
           name: gpu-e2e-tests-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gpu-e2e*-junit.xml
           if-no-files-found: warn
+
+      # kubectl's own reason for a dropped vCluster API tunnel, and the
+      # supervisor's restart lines. The per-connection lines are noise.
+      - name: Print vCluster port-forward log
+        if: ${{ failure() }}
+        timeout-minutes: 1
+        run: |
+          set +e
+          grep -v 'Handling connection for' \
+            "${GITHUB_WORKSPACE}/.snapshot-e2e-vcluster-port-forward.log" | tail -n 300
 
       - name: Cleanup e2e vCluster
         if: ${{ always() }}
@@ -301,6 +315,7 @@ jobs:
         timeout-minutes: 180
         env:
           KUBECONFIG: ${{ steps.host.outputs.kubeconfig }}
+          GH_TOKEN: ${{ github.token }}
         run: uv run --locked --project e2e python -m snapshot_e2e.infra.suite_slot
 
       - name: Create vCluster target
@@ -381,6 +396,16 @@ jobs:
             --all-containers --tail=-1 --prefix > "${out}/s3-store.log"
           kubectl get snapshotstores,podsnapshots,podsnapshotcontents -A -o yaml > "${out}/snapshots.yaml"
           echo "DIAGNOSTICS_DIR=${out}" >> "$GITHUB_ENV"
+
+      # kubectl's own reason for a dropped vCluster API tunnel, and the
+      # supervisor's restart lines. The per-connection lines are noise.
+      - name: Print vCluster port-forward log
+        if: ${{ failure() }}
+        timeout-minutes: 1
+        run: |
+          set +e
+          grep -v 'Handling connection for' \
+            "${GITHUB_WORKSPACE}/.snapshot-e2e-vcluster-port-forward.log" | tail -n 300
 
       - name: Upload S3 store test results
         if: ${{ !cancelled() }}

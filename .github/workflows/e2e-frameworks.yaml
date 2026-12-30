@@ -98,6 +98,12 @@ jobs:
     name: ${{ matrix.case }}
     needs: check
     runs-on: prod-deploy-tester-v1
+    permissions:
+      # The suite slot wait asks GitHub whether the jobs that own the suite
+      # namespaces ahead of it are completed.
+      actions: read
+      contents: read
+      packages: read
     # Above the sum of this job's own step timeout-minutes (336, dominated by
     # the 180-min suite slot wait and the 56-min test step) plus margin: a
     # job-level timeout kills the whole job, including the failure()
@@ -259,6 +265,7 @@ jobs:
         timeout-minutes: 180
         env:
           KUBECONFIG: ${{ steps.host.outputs.kubeconfig }}
+          GH_TOKEN: ${{ github.token }}
         run: uv run --locked --project e2e python -m snapshot_e2e.infra.suite_slot
 
       - name: Validate host GPU cluster
@@ -438,6 +445,12 @@ jobs:
           set +e
           out="${RUNNER_TEMP}/diagnostics"
           mkdir -p "${out}"
+          # kubectl's own reason for a dropped vCluster API tunnel, and the
+          # supervisor's restart lines. Print it without the per-connection
+          # lines; the artifact keeps the whole file.
+          pf_log="${GITHUB_WORKSPACE}/.snapshot-e2e-vcluster-port-forward.log"
+          cp "${pf_log}" "${out}/vcluster-port-forward.log"
+          grep -v 'Handling connection for' "${pf_log}" | tail -n 300
           KUBECONFIG="${HOST_KUBECONFIG}" kubectl get pods -n "${HOST_NAMESPACE}" -o wide \
             --request-timeout=30s > "${out}/host-pods.txt" 2>&1
           KUBECONFIG="${HOST_KUBECONFIG}" kubectl get events -n "${HOST_NAMESPACE}" \

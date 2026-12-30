@@ -15,11 +15,13 @@ import (
 
 	criurpc "github.com/checkpoint-restore/go-criu/v8/rpc"
 	"github.com/go-logr/logr"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ai-dynamo/snapshot/agent/internal/accessprofile"
 	"github.com/ai-dynamo/snapshot/agent/internal/criu"
 	"github.com/ai-dynamo/snapshot/agent/internal/cuda"
 	"github.com/ai-dynamo/snapshot/agent/internal/pagebroker"
+	"github.com/ai-dynamo/snapshot/agent/internal/restorelogs"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 )
@@ -55,6 +57,9 @@ type RestoreOptions struct {
 	// Relay, for a member of a pod group, runs the cuInterpose coordinator as
 	// its Pod's relay in the group.
 	Relay *cuda.CuInterposeRelay
+	// RestoreLog, when set, is the socket that takes the restore log to the
+	// agent, which keeps a copy.
+	RestoreLog *os.File
 }
 
 // RestoreInNamespaceProgress is a line nsrestore writes on stdout ahead of its
@@ -72,6 +77,8 @@ type RestoreInNamespaceResult struct {
 	CRIUPrepareDuration    time.Duration `json:"criuPrepareDuration"`
 	CRIURestoreDuration    time.Duration `json:"criuRestoreDuration"`
 	CUDARestoreDuration    time.Duration `json:"cudaRestoreDuration"`
+	// RestoreLog is the name of CRIU's log in its work directory.
+	RestoreLog string `json:"restoreLog,omitempty"`
 	// CRIUStats is CRIU's own account of the restore, nil when it could not be read.
 	CRIUStats *criu.RestoreStats `json:"criuStats,omitempty"`
 	// GPUBytes is the GPU memory PageBroker restored. It is zero when the GPU
@@ -170,7 +177,7 @@ func RestoreInNamespace(ctx context.Context, opts RestoreOptions, log logr.Logge
 		return nil, failStep(StepPrepareCRIURestore, err)
 	}
 
-	executeTimings, restoredPID, cleanupErr, err := executeRestore(ctx, criuOpts, m, opts, cudaJobFile, log)
+	executeTimings, restoredPID, cleanupErr, err := executeRestore(ctx, criuOpts, m, opts, cudaJobFile, os.Stdout, log)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +190,7 @@ func RestoreInNamespace(ctx context.Context, opts RestoreOptions, log logr.Logge
 		CRIUStats:              executeTimings.criuStats,
 		GPUBytes:               executeTimings.gpuBytes,
 		CUDARestoreDuration:    executeTimings.cudaRestoreDuration,
+		RestoreLog:             criuOpts.GetLogFile(),
 	}
 	if cleanupErr != nil {
 		result.CleanupError = &CleanupError{
@@ -208,11 +216,18 @@ func executeRestore(
 	m *types.CheckpointManifest,
 	opts RestoreOptions,
 	cudaJobFile string,
+	progress io.Writer,
 	log logr.Logger,
 ) (timings *nsrestorePhaseTimings, restoredPID int, cleanupErr error, retErr error) {
 	timings = &nsrestorePhaseTimings{}
 
-	if err := json.NewEncoder(os.Stdout).Encode(RestoreInNamespaceProgress{ChangingContainer: true}); err != nil {
+	// Reject incompatible volumes while the destination is still safe to retry.
+	tmpfs, err := snapshotruntime.PrepareNativeTmpfs(m.CRIUDump)
+	if err != nil {
+		return nil, 0, nil, failStep(StepPrepareCRIURestore, err)
+	}
+
+	if err := json.NewEncoder(progress).Encode(RestoreInNamespaceProgress{ChangingContainer: true}); err != nil {
 		return nil, 0, nil, failStep(StepApplyRootfsDiff, fmt.Errorf("report restore progress: %w", err))
 	}
 	overlayStart := time.Now()
@@ -243,6 +258,10 @@ func executeRestore(
 		}
 	}()
 
+	// Free child mounts first. A mounted child keeps /dev/shm busy.
+	if err := tmpfs.Unmount(realShmUnmountOps.unmount); err != nil {
+		return nil, 0, nil, failStep(StepRestoreCRIU, err)
+	}
 	// Unmount placeholder's /dev/shm so CRIU can recreate tmpfs with checkpointed content
 	if err := unmountShmForCRIU(realShmUnmountOps); err != nil {
 		return nil, 0, nil, failStep(StepRestoreCRIU, err)
@@ -373,6 +392,16 @@ func runCRIURestore(
 			log.Error(err, "failed to remove the LSM mounts for CRIU")
 		}
 	}()
+	if opts.RestoreLog != nil {
+		name, err := restorelogs.Send(opts.RestoreLog, m.CRIUDump.CRIU.WorkDir)
+		if err != nil {
+			// Not an error line: the agent can take the last one for the cause
+			// of a failed restore.
+			log.Info("Warning: the restore log will not be kept", "reason", err.Error())
+		} else {
+			criuOpts.LogFile = proto.String(name)
+		}
+	}
 	profile := accessprofile.Open("/", accessprofile.PostRestore, m, log)
 	pid, cleanup, report, err := executeCRIURestoreFunc(criuOpts, m, opts.CheckpointPath, opts.BundleDir, opts.Keep, !opts.PrivateNetworkNamespace, hideLSM, opts.postRestore(), profile, log)
 	profile.Finish(err == nil)

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 suite: pod group coordinator
+capabilities:
+  majorVersion: 1
+  minorVersion: 32
 templates:
   - templates/daemonset.yaml
   - templates/coordinator-daemonset.yaml

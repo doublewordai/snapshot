@@ -90,7 +90,7 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 				require.NotNil(t, profile)
 				defer profile.Finish(false)
 			}
-			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker}, data,
+			timings, err := captureCheckpoint(t.Context(), opts, &types.CRIUSettings{BinaryPath: worker, WorkDir: "/logs"}, data,
 				&types.CheckpointContainerSnapshot{RootFS: "root", UpperDir: "upper"}, "images", &cuda.Source{}, logr.Discard(), profile, nil, CheckpointRequest{ResumeSource: tc.leaveRunning}, nil)
 			if profiling {
 				require.NoFileExists(t, filepath.Join(profileDir, accessprofile.Success), "still awaiting publication")
@@ -112,6 +112,9 @@ exec "$OVERLAY_TEST_BINARY" -test.run='^TestCaptureCheckpointReadsOverlayAtPostD
 			assert.Positive(t, timings.CRIUDumpDuration)
 			members := overlayTestArchiveMembers(t, "images/rootfs-diff.tar")
 			assert.Contains(t, members, "./original")
+			assert.NotContains(t, members, "./logs/restore-0123456789.log")
+			assert.Contains(t, members, "./logs/restore.log")
+			assert.Contains(t, data.Overlay.Exclusions.Exclusions, "/logs/restore-0123456789.log")
 			assert.NotContains(t, members, "./resumed")
 			assert.NotContains(t, members, "./removed")
 			deleted, err := os.ReadFile("images/deleted-files.json")
@@ -143,6 +146,10 @@ func serveOverlayDump(t *testing.T) {
 	}
 	req := read()
 	require.Equal(t, criurpc.CriuReqType_DUMP, req.GetType())
+	// The kept log exists only during the dump. A scan before post-dump
+	// or after the source resumes would miss it.
+	writeOverlayTestFile(t, "upper", "logs/restore-0123456789.log", "kept")
+	writeOverlayTestFile(t, "upper", "logs/restore.log", "ordinary")
 	boundary := os.Getenv("OVERLAY_TEST_BOUNDARY")
 	if boundary != "" {
 		require.True(t, req.Opts.GetNotifyScripts())
@@ -164,6 +171,7 @@ func serveOverlayDump(t *testing.T) {
 		}
 	}
 	if req.Opts.GetLeaveRunning() {
+		require.NoError(t, os.Remove("upper/logs/restore-0123456789.log"))
 		require.NoError(t, os.Rename("upper/original", "upper/resumed"))
 		require.NoError(t, os.Rename("upper/removed", "upper/later"))
 	}

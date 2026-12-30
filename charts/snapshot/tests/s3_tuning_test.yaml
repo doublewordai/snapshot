@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 suite: PageBroker S3 settings
+capabilities:
+  majorVersion: 1
+  minorVersion: 32
 templates:
   - templates/configmap.yaml
   - templates/coordinator-daemonset.yaml
