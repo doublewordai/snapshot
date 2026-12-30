@@ -483,7 +483,7 @@ func TestCompressionOptions(t *testing.T) {
 	state := &types.CheckpointContainerSnapshot{PID: 1, RootFS: "/"}
 	for _, compress := range []bool{false, true} {
 		settings := &types.CRIUSettings{Compress: compress, CompressBlockSize: 256 << 10, DecompressThreads: 8}
-		dump, err := BuildDumpOptions(state, settings, t.TempDir(), logr.Discard())
+		dump, err := BuildDumpOptions(state, settings, t.TempDir(), logr.Discard(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

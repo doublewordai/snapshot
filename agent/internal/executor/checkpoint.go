@@ -30,6 +30,7 @@ import (
 	"github.com/ai-dynamo/snapshot/agent/internal/group"
 	"github.com/ai-dynamo/snapshot/agent/internal/nsmount"
 	"github.com/ai-dynamo/snapshot/agent/internal/pagebroker"
+	"github.com/ai-dynamo/snapshot/agent/internal/restorelogs"
 	snapshotruntime "github.com/ai-dynamo/snapshot/agent/internal/runtime"
 	"github.com/ai-dynamo/snapshot/agent/internal/types"
 	"github.com/ai-dynamo/snapshot/api/compat"
@@ -942,7 +943,11 @@ func configureCheckpoint(
 	checkpointDir string,
 	customStorage bool,
 ) (*criurpc.CriuOpts, *types.CheckpointManifest, error) {
-	criuOpts, err := criu.BuildDumpOptions(state, &cfg.CRIU, checkpointDir, log)
+	native, err := snapshotruntime.NativeTmpfs(state)
+	if err != nil {
+		return nil, nil, err
+	}
+	criuOpts, err := criu.BuildDumpOptions(state, &cfg.CRIU, checkpointDir, log, native)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -977,6 +982,7 @@ func configureCheckpoint(
 			m.CUDA.NVIDIAVisibleDevices = cuda.VisibleDevicesValue(state.OCISpec.Process.Env)
 		}
 	}
+	m.CRIUDump.NativeTmpfs = native
 	m.CuInterpose = state.CuInterpose
 
 	if err := types.WriteManifest(checkpointDir, m); err != nil {
@@ -1215,6 +1221,35 @@ func dumpRetryDelay(attempt int) time.Duration {
 	return delay
 }
 
+// keptRestoreLogDir returns the CRIU work directory resolved in the source
+// container, or "" when there is no rootfs diff to keep restore logs out of. A
+// restore with restore.preserveLogs enabled leaves its CRIU log there, and the
+// path can go through symlinks, so it is resolved while the source exists.
+func keptRestoreLogDir(settings *types.CRIUSettings, state *types.CheckpointContainerSnapshot, log logr.Logger) string {
+	if settings == nil || settings.WorkDir == "" || state.UpperDir == "" {
+		return ""
+	}
+	dir, err := snapshotruntime.ResolveContainerPath(settings.WorkDir, state.RootFS)
+	if err != nil {
+		log.Error(err, "Failed to resolve the CRIU work directory; the checkpoint can contain kept restore logs", "work_dir", settings.WorkDir)
+		return ""
+	}
+	return dir
+}
+
+// excludeKeptRestoreLogs leaves the restore logs in dir, from keptRestoreLogDir,
+// out of the rootfs diff. Scan while CRIU holds the source or after it exits.
+func excludeKeptRestoreLogs(overlay *types.OverlayManifest, upperDir, dir string, log logr.Logger) {
+	if dir == "" {
+		return
+	}
+	logs, err := restorelogs.Exclusions(upperDir, dir)
+	if err != nil {
+		log.Error(err, "Failed to find the kept restore logs; the checkpoint can contain them", "work_dir", dir)
+	}
+	overlay.Exclusions.Exclusions = append(overlay.Exclusions.Exclusions, logs...)
+}
+
 // pagesImageBytes sums the sizes of the memory pages images CRIU wrote in dir.
 func pagesImageBytes(dir string) (uint64, error) {
 	images, err := filepath.Glob(filepath.Join(dir, "pages-*.img"))
@@ -1257,9 +1292,16 @@ func dumpCheckpoint(
 	// successful dump keeps and a failed one removes, or by the agent's hold
 	// in its place. Past the deadline, the capture
 	// then fails at its commit, the first step after the dump that takes ctx.
+	// Keep exclusions local to this dump. A failed attempt can be retried
+	// after the source has changed its log directory.
+	overlay := data.Overlay
+	var keptLogDir string
+	if !criuOpts.GetLeaveRunning() {
+		keptLogDir = keptRestoreLogDir(criuSettings, state, log)
+	}
 	readOverlay := func() error {
 		start := time.Now()
-		err := captureOverlay(state.UpperDir, data.Overlay, checkpointDir, log)
+		err := captureOverlay(state.UpperDir, overlay, checkpointDir, log)
 		timings.OverlayCaptureDuration = time.Since(start)
 		return failStep(StepCaptureOverlay, err)
 	}
@@ -1269,7 +1311,11 @@ func dumpCheckpoint(
 	var postDump func()
 	var overlayErr error
 	if criuOpts.GetLeaveRunning() && state.UpperDir != "" {
-		postDump = func() { overlayErr = readOverlay() }
+		postDump = func() {
+			dir := keptRestoreLogDir(criuSettings, state, log)
+			excludeKeptRestoreLogs(&overlay, state.UpperDir, dir, log)
+			overlayErr = readOverlay()
+		}
 	}
 	criuDumpDuration, err := criu.ExecuteDump(criuOpts, checkpointDir, criuSettings, log, postDump, profile)
 	if err != nil {
@@ -1300,12 +1346,20 @@ func dumpCheckpoint(
 		log.Error(err, "Could not measure CRIU's pages images")
 	}
 
+	if err := criu.RecordNativeTmpfsSizes(checkpointDir, data.CRIUDump.NativeTmpfs); err != nil {
+		return failStep(StepDumpCRIU, fmt.Errorf("record tmpfs sizes: %w", err))
+	}
+
 	// Recorded from the images CRIU wrote, so the manifest states what the
 	// dump did rather than what the node was expected to allow.
 	data.CRIUDump.LSMLabels, err = criu.RecordedLSMLabels(checkpointDir)
 	if err != nil {
 		return failStep(StepReadSecurityLabels, err)
 	}
+	if postDump == nil {
+		excludeKeptRestoreLogs(&overlay, state.UpperDir, keptLogDir, log)
+	}
+	data.Overlay = overlay
 	if err := types.WriteManifest(checkpointDir, data); err != nil {
 		return failStep(StepUpdateManifest, err)
 	}
